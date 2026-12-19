@@ -548,6 +548,7 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Report {
+    pub salvage: bool,
     pub reports: u32,
     pub complete: bool,
     pub failed: bool,
@@ -634,7 +635,7 @@ pub fn overlay_trauma(
             Some(("WOUNDED / MED", RED))
         } else if monitor[3] > 0.5 {
             Some(("WINDED / WALK", AMBER))
-        } else if report.seconds < 5. {
+        } else if !report.salvage && report.seconds < 5. {
             Some(("CLEAR THE SECTOR", TEAL))
         } else {
             None
@@ -957,7 +958,8 @@ pub fn station_overlay(
     p.text(MODEL.x + 7, MODEL.y + 9, key, color);
     p.fill(super::rect(150, 176, 180, 11), panel);
     p.text(240 - line.len() * 4, 178, &line, color);
-    p.fill(super::rect(106, 56, 56, 54), panel);
+    p.fill(super::rect(106, 56, 64, 66), panel);
+    p.text(108, 112, site.name(), TEAL);
     for (i, &wall) in site.grid().iter().enumerate() {
         if wall {
             p.fill(super::rect(107 + i % W * 2, 57 + i / W * 2, 2, 2), MUTED);
@@ -973,7 +975,7 @@ pub fn station_overlay(
         }
     }
     for a in drill.enemy_frames().filter(|a| a.health == 0 && !a.looted) {
-        p.fill(dot(a.pos), TEAL);
+        p.fill(dot(a.pos), [145, 195, 255, 255]);
     }
 
     let (s, c) = drill.view().yaw.sin_cos();

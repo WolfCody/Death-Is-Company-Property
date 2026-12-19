@@ -39,8 +39,8 @@ pub fn open(app: &AndroidApp, link: ExternalLink) -> Result<(), String> {
             )?
             .v()
         })();
-        if result.is_err() && env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
+        if result.is_err() && env.exception_check() {
+            env.exception_clear();
         }
         result
     })

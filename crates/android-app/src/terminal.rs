@@ -478,6 +478,7 @@ impl AppUi {
             &drill.medical_monitor(),
             hud::Report {
                 reports,
+                salvage: drill.site().is_some(),
                 kills: drill.kills(),
                 nearest: drill.nearest_hostile(),
                 sight: drill.sight(),
@@ -1187,7 +1188,7 @@ mod tests {
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
         assert_eq!(ui.terminal.screen(), Screen::Terminal);
-        assert_eq!(ui.terminal.site, wolf_engine::noon::Site::Cargo);
+        assert_eq!(ui.terminal.site.name(), "HOLD 06");
         assert_eq!(ui.terminal.cash, 80);
         assert!(!ui.terminal.paused);
     }

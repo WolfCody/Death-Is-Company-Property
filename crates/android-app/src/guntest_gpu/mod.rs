@@ -118,7 +118,10 @@ fn dynamic_vertices(
         }
         fighter_triangles(id, pose, |p, c| {
             let [r, g, b, _] = c.map(|v| v as f32 / 255.);
-            let a = if c == [251, 72, 40, 255] || c == [255, 191, 102, 255] {
+            let a = if c == [251, 72, 40, 255]
+                || c == [255, 191, 102, 255]
+                || c == [145, 195, 255, 255]
+            {
                 0.641
             } else {
                 0.646

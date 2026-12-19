@@ -293,14 +293,6 @@ pub(super) fn emit(
             }
             _ => part(0x835563, [-0.13, 0., 1.32], [0.08, 0.11, 0.09], [0., 0.]),
         }
-        if fallen && !pose.looted {
-            part(
-                0xFFBF66,
-                [0.23, -0.08, 1.12],
-                [0.055, 0.055, 0.055],
-                [0., 0.],
-            );
-        }
     }
     if !pose.looted && ak.is_none() {
         part(WEB, [0.152, -0.082, gun], [0.109, 0.042, 0.044], [0., 0.]);
@@ -342,6 +334,22 @@ pub(super) fn emit(
         ak.emit(gun, reload, |triangle, color| {
             vertex(triangle.map(|[u, l, h]| point(u, l, h)), color);
         });
+    }
+    if pose.expedition && fallen && !pose.looted {
+        let top = [x, y, 0.96];
+        let bottom = [x, y, 0.66];
+        let around = [
+            [x - 0.09, y, 0.81],
+            [x, y - 0.09, 0.81],
+            [x + 0.09, y, 0.81],
+            [x, y + 0.09, 0.81],
+        ];
+        for i in 0..4 {
+            let a = around[i];
+            let b = around[(i + 1) % 4];
+            vertex([top, a, b], [145, 195, 255, 255]);
+            vertex([bottom, b, a], [145, 195, 255, 255]);
+        }
     }
 }
 

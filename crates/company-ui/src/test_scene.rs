@@ -104,7 +104,9 @@ impl SceneRenderer {
         self.render_with(pixels, width, height, camera, lighting, |view| {
             for (id, pose) in fighters.into_iter().take(4).enumerate() {
                 guntest_rig::emit(id, pose, true, |p, mut color| {
-                    let tagged = color == [251, 72, 40, 255] || color == [255, 191, 102, 255];
+                    let tagged = color == [251, 72, 40, 255]
+                        || color == [255, 191, 102, 255]
+                        || color == [145, 195, 255, 255];
                     color[3] = guntest_light::material(
                         guntest_light::normal(p),
                         if tagged { 0.641 } else { 0.646 },
