@@ -120,7 +120,17 @@ impl SceneRenderer {
 
     /// Post-process the complete 3D layer before composing the HUD.
     pub fn bodycam(&mut self, pixels: &mut [Color], width: usize, height: usize, time: f32) {
-        guntest_light::bodycam(pixels, &mut self.post_scratch, width, height, time);
+        self.bodycam_motion(pixels, width, height, time, [0.; 2]);
+    }
+    pub fn bodycam_motion(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        time: f32,
+        motion: [f32; 2],
+    ) {
+        guntest_light::bodycam(pixels, &mut self.post_scratch, width, height, time, motion);
     }
 
     fn render_with(

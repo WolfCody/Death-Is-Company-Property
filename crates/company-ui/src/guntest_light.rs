@@ -190,6 +190,7 @@ pub(super) fn bodycam(
     width: usize,
     height: usize,
     time: f32,
+    [movement, impact]: [f32; 2],
 ) {
     let Some(len) = width
         .checked_mul(height)
@@ -224,18 +225,24 @@ pub(super) fn bodycam(
     };
     for (y, row) in pixels[..len].chunks_exact_mut(width).enumerate() {
         let cy = (y as f32 + 0.5) / h - 0.5;
-        let scan = if y % 2 == 0 { 1. } else { 1. - 0.035 * 0.60 };
+        let scan = if y % 2 == 0 {
+            1.
+        } else {
+            1. - (0.035 + 0.025 * impact) * 0.60
+        };
         for (x, pixel) in row.iter_mut().enumerate() {
             let cx = (x as f32 + 0.5 - w * 0.5) / h;
             let r2 = cx * cx + cy * cy;
-            let warp = 1. + 0.4 * (r2 / max_radius2 - 1.);
-            let fringe = 0.028 * 0.30 * r2.sqrt();
+            let warp =
+                1. + (0.4 + 0.035 * movement + 0.07 * impact).min(0.48) * (r2 / max_radius2 - 1.);
+            let fringe = (0.028 + 0.12 * impact) * 0.30 * r2.sqrt();
             let red = lookup(cx * (warp + fringe), cy * (warp + fringe))[0];
             let green = lookup(cx * warp, cy * warp)[1];
             let blue = lookup(cx * (warp - fringe), cy * (warp - fringe))[2];
-            let vignette = 1. - 0.56 * smooth(0.20, 1.50, r2);
-            let grain = rand(x as u32, y as u32) * 0.045 * 0.85
-                + rand((x / 4) as u32, (y / 4) as u32) * 0.018;
+            let vignette = 1. - (0.56 + 0.168 * impact).min(0.6) * smooth(0.20, 1.50, r2);
+            let grain =
+                rand(x as u32, y as u32) * (0.045 + 0.014 * movement + 0.065 * impact) * 0.85
+                    + rand((x / 4) as u32, (y / 4) as u32) * 0.018;
             let c = [red, green, blue].map(|v| {
                 let level = (v as f32 * (1. / 255.) * vignette * scan + grain).clamp(0., 1.);
                 tone[(level * 1023.).round() as usize]
@@ -288,13 +295,13 @@ mod tests {
         let mut a = original;
         let mut b = original;
         let mut scratch = Vec::new();
-        bodycam(&mut a, &mut scratch, 29, 11, 1.0);
-        bodycam(&mut b, &mut scratch, 29, 11, 1.0);
+        bodycam(&mut a, &mut scratch, 29, 11, 1.0, [0.; 2]);
+        bodycam(&mut b, &mut scratch, 29, 11, 1.0, [0.; 2]);
         assert_eq!(a, b);
         assert_ne!(a, original);
         assert_eq!(a[29 * 11], original[29 * 11]);
         assert!(a.iter().all(|p| p[3] == 255));
-        bodycam(&mut b, &mut scratch, 29, usize::MAX, 0.0);
+        bodycam(&mut b, &mut scratch, 29, usize::MAX, 0.0, [0.; 2]);
         assert_eq!(a, b);
     }
 }

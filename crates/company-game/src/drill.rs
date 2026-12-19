@@ -92,6 +92,10 @@ pub struct Drill {
     yaw: f32,
     pitch: f32,
     sight: f32,
+    sway: f32,
+    impact: f32,
+    recoil: [f32; 2],
+    movement: f32,
     light: bool,
     lean: f32,
     weapon: WeaponState,
@@ -125,6 +129,10 @@ impl Default for Drill {
             yaw: 0.0,
             pitch: 0.0,
             sight: 0.,
+            sway: 0.,
+            impact: 0.,
+            recoil: [0.; 2],
+            movement: 0.,
             light: false,
             lean: 0.0,
             weapon: WeaponState::new(AK102_GAMEPLAY_PROFILE, 30, u16::MAX)
@@ -182,6 +190,11 @@ impl Drill {
         );
         self.yaw = (self.yaw + view_x).rem_euclid(core::f32::consts::TAU);
         self.pitch = (self.pitch + view_y).clamp(-1.45, 1.45);
+        self.impact *= (-14. * dt).exp();
+        self.recoil[0] *= (-9. * dt).exp();
+        self.recoil[1] *= (-6.5 * dt).exp();
+        let target = (-finite(input.look_x) * 0.36).clamp(-0.075, 0.075);
+        self.sway += (target - self.sway) * (1. - (-18. * dt).exp());
         let (right, forward) = basis(self.yaw);
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let sprint = input.sprint && self.squad.patient.can_run();
@@ -208,9 +221,13 @@ impl Drill {
         let old_position = self.player.position;
         self.player.position = slide(&self.arena, old_position, delta);
         let moved = self.player.position - old_position;
-        let gait = self.mass.settle(delta, moved, right, dt);
+        self.movement = if airborne {
+            0.
+        } else {
+            self.mass.settle(delta, moved, right, dt)
+        };
         let speed = moved.length() / dt;
-        self.held_weapon.advance(self.yaw, self.pitch, dt, gait);
+
         // Use actual metres travelled, not stick motion against a wall.
         self.gait_distance += moved.length();
         if self.gait_distance >= 1.06 {
@@ -247,14 +264,21 @@ impl Drill {
         if self.weapon_frame.reload_finished {
             self.audio.reload |= 4;
         }
-        let fired = self.weapon_frame.shot.is_some();
-        if fired {
+        let firing_view = self.weapon_frame.shot.map(|_| self.view());
+        if let Some(shot) = self.weapon_frame.shot {
             self.visual_bolt_left = 0.050;
             self.audio.shot = true;
-            self.held_weapon.shot();
-            self.fire();
+            self.impact = 1.;
+            self.recoil[0] = (self.recoil[0] + shot.camera_yaw_kick).clamp(-0.12, 0.12);
+            self.recoil[1] = (self.recoil[1] + shot.camera_pitch_kick).clamp(-0.22, 0.42);
+            self.sway = (self.sway + shot.camera_yaw_kick * 1.8).clamp(-0.085, 0.085);
         }
-        let sound = if fired {
+        let (yaw, pitch) = self.angles();
+        self.held_weapon.advance_field(yaw, pitch, dt);
+        let sound = if let Some(view) = firing_view {
+            // Resolve the hit on the pre-kick ray. The trail originates at
+            // the visible post-kick socket in this frame.
+            self.fire(view);
             Some(NoiseStimulus {
                 position: self.player.position,
                 intensity: self.weapon.report_loudness(),
@@ -268,7 +292,8 @@ impl Drill {
         } else {
             None
         };
-        self.squad.aim_offset = self.eye().0 - self.player.position;
+        let view = self.view();
+        self.squad.aim_offset = Vec2::new(view.x, view.y) - self.player.position;
         let reports = self.squad.reports;
         let care_stock = self
             .squad
@@ -299,27 +324,61 @@ impl Drill {
         }
     }
 
+    fn angles(&self) -> (f32, f32) {
+        (
+            (self.yaw + self.recoil[0]).rem_euclid(core::f32::consts::TAU),
+            (self.pitch + self.recoil[1]).clamp(-1.45, 1.45),
+        )
+    }
+
+    /// Dungeon bodycam_camera_pose: shift along the rolled camera-right
+    /// axis. Keep Company's collision sweep for close corners.
     pub fn view(&self) -> DrillView {
-        let (p, reach) = self.eye();
+        let (yaw, pitch) = self.angles();
         let (lift, bank) = self.mass.camera_offsets();
+        let roll =
+            (self.lean * (LEAN_ROLL / LEAN_MAX) - bank + self.sway * 0.34 + self.impact * 0.034)
+                .clamp(-0.17, 0.17);
+        let (sr, cr) = roll.sin_cos();
+        let (right, forward) = basis(yaw);
+        let side = right * cr + forward * (sr * pitch.sin());
+        let shift =
+            self.lean + self.mass.lateral_offset() + self.sway * 0.015 + self.impact * 0.0012;
+        let (p, reach) = self.eye(side, shift);
         DrillView {
             x: p.x,
             y: p.y,
-            z: EYE - (reach / LEAN_MAX).abs() * 0.0035 + lift + self.jump_height,
-            yaw: self.yaw,
-            pitch: self.pitch,
-            roll: (reach * (LEAN_ROLL / LEAN_MAX) - bank).clamp(-0.17, 0.17),
+            z: EYE + self.jump_height + lift - (self.lean / LEAN_MAX).abs() * 0.0035
+                + self.impact * 0.006
+                - reach * sr * pitch.cos(),
+            yaw,
+            pitch,
+            roll,
         }
     }
 
+    pub fn camera_effects(&self) -> [f32; 2] {
+        [self.movement, self.impact]
+    }
+
     pub fn weapon_motion(&self) -> Offsets {
-        self.held_weapon.offsets()
+        Offsets {
+            kick: self.weapon.viewmodel_kick(),
+            bob_phase: self.mass.phase(),
+            yaw_sway: self.sway,
+            ..self.held_weapon.offsets()
+        }
     }
 
     pub fn suspend_motion(&mut self) {
         self.mass = Body::default();
         self.held_weapon = DzekMotion::default();
         self.held_weapon.prime(self.yaw, self.pitch);
+        self.sway = 0.;
+        self.impact = 0.;
+        self.recoil = [0.; 2];
+        self.movement = 0.;
+        self.sight = 0.;
         self.lean = 0.0;
         self.visual_bolt_left = 0.0;
         self.traces.fill(None);
@@ -396,7 +455,8 @@ impl Drill {
     }
 
     pub fn nearest_hostile(&self) -> Option<(f32, u16)> {
-        let eye = self.eye().0;
+        let view = self.view();
+        let eye = Vec2::new(view.x, view.y);
         self.squad
             .team
             .iter()
@@ -429,15 +489,14 @@ impl Drill {
         self.targets().filter(|(_, _, alive)| *alive).count() as u8
     }
 
-    fn eye(&self) -> (Vec2, f32) {
+    fn eye(&self, right: Vec2, shift: f32) -> (Vec2, f32) {
         let p = self.player.position;
-        let (right, _) = basis(self.yaw);
         let mut reach = 0.0;
         // Walk the short sweep in <= 2.5 cm substeps. Center-to-end testing
         // alone would allow the camera to jump through a thin corner chord.
-        let steps = (self.lean.abs() / 0.025).ceil() as usize;
+        let steps = (shift.abs() / 0.025).ceil() as usize;
         for i in 1..=steps {
-            let next = self.lean * i as f32 / steps as f32;
+            let next = shift * i as f32 / steps as f32;
             if !disc_clear(&self.arena, p + right * next, EYE_RADIUS) {
                 break;
             }
@@ -446,10 +505,9 @@ impl Drill {
         (p + right * reach, reach)
     }
 
-    fn fire(&mut self) {
-        let view = self.view();
+    fn fire(&mut self, view: DrillView) {
         let eye = Vec2::new(view.x, view.y);
-        let (right, forward) = basis(view.yaw);
+        let (_, forward) = basis(view.yaw);
         let wall = raycast::cast(&self.arena, eye, forward, 40.0);
         let limit = wall.as_ref().map_or(40.0, |hit| hit.distance);
         let pitch = view.pitch.tan();
@@ -493,20 +551,24 @@ impl Drill {
         let end = eye + forward * d;
         // Use the same transform as the rendered model. If the muzzle
         // would protrude through cover, pull the cosmetic trail inside it.
-        let socket = wolf_engine::wf516::mesh()
+        let socket = wolf_engine::wf516::field_mesh()
             .map(|m| m.muzzle_socket)
             .unwrap_or([2.5856, 0.0, 0.0]);
-        let local = Wf516Rig::with_sight(self.weapon_motion(), view.roll, self.sight).point(socket);
-        let (sp, cp) = view.pitch.sin_cos();
-        let (sr, cr) = view.roll.sin_cos();
+        let camera = self.view();
+        let (right, forward) = basis(camera.yaw);
+        let eye = Vec2::new(camera.x, camera.y);
+        let local =
+            Wf516Rig::with_sight(self.weapon_motion(), camera.roll, self.sight).point(socket);
+        let (sp, cp) = camera.pitch.sin_cos();
+        let (sr, cr) = camera.roll.sin_cos();
         let side = local[0] * cr + local[1] * sr;
         let up = -local[0] * sr + local[1] * cr;
         let along = local[2] * cp - up * sp;
         let vertical = local[2] * sp + up * cp;
-        let clip = (d * 0.82 / along.max(0.01)).clamp(0.0, 1.0);
+        let clip = (d * 0.82 / along.max(0.01)).clamp(0., 1.);
         let start = eye + (forward * along + right * side) * clip;
         self.traces[self.next_trace] = Some(DrillTrace {
-            from: [start.x, start.y, view.z + vertical * clip],
+            from: [start.x, start.y, camera.z + vertical * clip],
             to: [end.x, end.y, (view.z + pitch * d).clamp(0.0, CEILING)],
             age: 0.0,
             impact: nearest.is_some() || wall.is_some() || ceiling_or_floor <= 40.0,
@@ -623,7 +685,7 @@ mod tests {
             36,
         );
         assert_eq!(drill.player.position, SPAWN);
-        assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x + LEAN_MAX * LEAN_ROLL.cos())).abs() < 1.0e-5);
         assert!(drill.view().roll > 0.125);
         run(
             &mut drill,
@@ -633,7 +695,7 @@ mod tests {
             },
             40,
         );
-        assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x - LEAN_MAX * LEAN_ROLL.cos())).abs() < 1.0e-5);
         assert!(drill.view().roll < -0.125);
         run(&mut drill, DrillInput::default(), 45);
         assert_eq!(drill.view().x, SPAWN.x);
@@ -688,14 +750,14 @@ mod tests {
         let mut drill = Drill::default();
         drill.squad.team[0].pos = Vec2::new(13.5, 6.0);
         drill.pitch = 0.9;
-        drill.fire();
+        drill.fire(drill.view());
         assert_eq!(drill.squad.team[0].health, 65);
         drill.pitch = 0.0;
-        drill.fire();
+        drill.fire(drill.view());
         assert!(drill.squad.team[0].health < 65);
         let health = drill.squad.team[0].health;
         drill.squad.team[0].pos = Vec2::new(13.5, 12.0);
-        drill.fire();
+        drill.fire(drill.view());
         assert_eq!(drill.squad.team[0].health, health);
         drill.step(
             DrillInput {
@@ -975,5 +1037,53 @@ mod tests {
         assert_eq!(d.view().y, still.y);
         assert_eq!(d.view().yaw, still.yaw);
         assert_eq!(d.weapon_motion().yaw, 0.0);
+    }
+
+    #[test]
+    fn shot_hits_original_ray_but_tracer_begins_at_rendered_socket() {
+        for ads in [false, true] {
+            let mut drill = Drill::default();
+            let dt = 1. / 120.;
+            let input = DrillInput {
+                lean: 1.,
+                ads,
+                ..Default::default()
+            };
+            for _ in 0..96 {
+                drill.step(input, dt);
+            }
+            let before = drill.view();
+            drill.step(
+                DrillInput {
+                    fire: true,
+                    ..input
+                },
+                dt,
+            );
+            let camera = drill.view();
+            assert!(camera.pitch > before.pitch);
+            assert!(drill.weapon_motion().kick > 0.);
+            let t = drill.traces().next().unwrap();
+            assert!((t.to[0] - before.x).abs() < 1e-5);
+            assert!((t.to[2] - before.z).abs() < 1e-5);
+            let rig = Wf516Rig::with_sight(drill.weapon_motion(), camera.roll, drill.sight());
+            let p = rig.point(wolf_engine::wf516::field_mesh().unwrap().muzzle_socket);
+            let delta = Vec2::new(t.from[0] - camera.x, t.from[1] - camera.y);
+            let (right, forward) = basis(camera.yaw);
+            let (sp, cp) = camera.pitch.sin_cos();
+            let (sr, cr) = camera.roll.sin_cos();
+            let side = dot(delta, right);
+            let along = dot(delta, forward);
+            let height = t.from[2] - camera.z;
+            let up = height * cp - along * sp;
+            let depth = along * cp + height * sp;
+            assert!(depth > 0.);
+            assert!(((side * cr - up * sr) / depth - p[0] / p[2]).abs() < 1e-5);
+            assert!(((side * sr + up * cr) / depth - p[1] / p[2]).abs() < 1e-5);
+            for _ in 0..120 {
+                drill.step(input, dt);
+            }
+            assert!(drill.view().pitch.abs() < 0.0001);
+        }
     }
 }

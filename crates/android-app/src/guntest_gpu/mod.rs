@@ -3,6 +3,7 @@
 //! owning EGL context current on the NativeActivity presentation thread.
 #![allow(unsafe_code)] // Narrow Android GLES FFI boundary.
 mod gl;
+mod rifle;
 use company_ui::test_scene::{fighter_triangles, ArenaLighting, Camera, EnemyPose, Trace};
 use std::{ffi::CStr, marker::PhantomData, ptr, rc::Rc};
 use wolf_engine::guntest_map;
@@ -32,12 +33,14 @@ pub struct ArenaFrame<'a> {
     pub traces: &'a [Trace],
     pub time: f32,
     pub bodycam: bool,
-    pub foreground: Option<RgbaLayer<'a>>,
+    pub foreground: company_ui::viewmodel::Pose,
+    pub effects: [f32; 2],
     pub hud: Option<RgbaLayer<'a>>,
 }
 
 #[derive(Default)]
 pub struct ArenaGpu {
+    rifle: rifle::Rifle,
     programs: [gl::Id; 3],
     vao: [gl::Id; 3],
     vbo: [gl::Id; 2],
@@ -49,7 +52,7 @@ pub struct ArenaGpu {
     static_vertices: i32,
     dynamic: Vec<Vertex>,
     world_uniforms: [i32; 7],
-    post_uniforms: [i32; 3],
+    post_uniforms: [i32; 4],
     max_size: i32,
     thread_local: PhantomData<Rc<()>>,
 }
@@ -80,9 +83,31 @@ fn fixed_vertices() -> Vec<Vertex> {
     buffer
 }
 
-fn dynamic_vertices(out: &mut Vec<Vertex>, fighters: &[EnemyPose], traces: &[Trace]) -> i32 {
+fn dynamic_vertices(
+    out: &mut Vec<Vertex>,
+    fighters: &[EnemyPose],
+    traces: &[Trace],
+    view: [V3; 4],
+    scale: [f32; 2],
+) -> i32 {
     out.clear();
     for (id, pose) in fighters.iter().take(4).copied().enumerate() {
+        // Cull before expanding the articulated rig and 1,704 rifle faces.
+        // A conservative sphere covers lean, stride, rifle and knockdown.
+        let delta = [
+            pose.pos[0] - view[0][0],
+            pose.pos[1] - view[0][1],
+            0.8 - view[0][2],
+        ];
+        let plane = |v: V3| delta[0] * v[0] + delta[1] * v[1] + delta[2] * v[2];
+        let z = plane(view[3]);
+        if z < -2.
+            || (0..2).any(|i| {
+                plane(view[i + 1]).abs() * scale[i] > z + 2. * (1. + scale[i] * scale[i]).sqrt()
+            })
+        {
+            continue;
+        }
         fighter_triangles(id, pose, |p, c| {
             let [r, g, b, _] = c.map(|v| v as f32 / 255.);
             let a = if c == [251, 72, 40, 255] || c == [255, 191, 102, 255] {
@@ -272,6 +297,7 @@ fn config_texture(id: gl::Id) {
 impl ArenaGpu {
     pub fn new() -> Result<Self, String> {
         let mut this = Self::default();
+        this.rifle = rifle::Rifle::new()?;
         this.programs[0] = program(WORLD_VERT, WORLD_FRAG)?;
         this.programs[1] = program(SCREEN_VERT, POST_FRAG)?;
         this.programs[2] = program(SCREEN_VERT, RGBA_FRAG)?;
@@ -285,8 +311,8 @@ impl ArenaGpu {
             c"u_flash",
         ]
         .map(|name| uniform(this.programs[0], name));
-        this.post_uniforms =
-            [c"u_resolution", c"u_time", c"u_bodycam"].map(|name| uniform(this.programs[1], name));
+        this.post_uniforms = [c"u_resolution", c"u_time", c"u_bodycam", c"u_motion"]
+            .map(|name| uniform(this.programs[1], name));
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
@@ -448,11 +474,14 @@ impl ArenaGpu {
             time,
             bodycam,
             foreground,
+            effects,
             hud,
         } = frame;
         self.target([w, h])?;
-        let triangles = dynamic_vertices(&mut self.dynamic, fighters, traces);
         let view = basis(camera);
+        let fy = 1.376_381_9;
+        let scale = [fy * h as f32 / w as f32, fy];
+        let triangles = dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
         // Programs, attachments and vertex buffers created and validated above;
         // no foreign pointer is retained and counts refer to current uploads.
         unsafe {
@@ -468,8 +497,7 @@ impl ArenaGpu {
             for (idx, [x, y, z]) in view.into_iter().enumerate() {
                 gl::glUniform3f(self.world_uniforms[idx], x, y, z);
             }
-            let fy = 1.376_381_9;
-            gl::glUniform2f(self.world_uniforms[4], fy * h as f32 / w as f32, fy);
+            gl::glUniform2f(self.world_uniforms[4], scale[0], scale[1]);
             gl::glUniform1f(self.world_uniforms[5], lighting.flashlight as u8 as f32);
             gl::glUniform1f(self.world_uniforms[6], lighting.muzzle_flash.clamp(0., 1.));
             // The donor's opaque static quads are authored CCW; cull their
@@ -486,9 +514,8 @@ impl ArenaGpu {
                 gl::glDrawArrays(gl::LINES, triangles, self.dynamic.len() as i32 - triangles);
             }
         }
-        let fg = foreground.map_or(Ok(()), |layer| self.layer(0, layer, true));
+        self.rifle.draw(foreground, view, scale);
         self.clear_window(viewport);
-        fg?;
         bind_texture(self.textures[0]);
         // Fullscreen triangle samples the offscreen texture; all 3D has happened.
         unsafe {
@@ -497,6 +524,7 @@ impl ArenaGpu {
             gl::glUniform2f(self.post_uniforms[0], w as f32, h as f32);
             gl::glUniform1f(self.post_uniforms[1], time);
             gl::glUniform1i(self.post_uniforms[2], i32::from(bodycam));
+            gl::glUniform2f(self.post_uniforms[3], effects[0], effects[1]);
             gl::glDrawArrays(gl::TRI, 0, 3);
         }
         if let Some(hud) = hud {

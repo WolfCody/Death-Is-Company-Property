@@ -27,11 +27,77 @@ use std::time::Instant;
 // Match Dungeon: 120 Hz simulation, independent of selected display limit.
 const TICK: Duration = Duration::from_nanos(8_333_333);
 
+/// Keep the world and held rifle on one timeline. Sample the last two
+/// simulation ticks only for presentation, never feed this back into hits.
+#[derive(Clone, Copy)]
+struct CameraSample {
+    camera: Camera,
+    weapon: Pose,
+}
+impl CameraSample {
+    fn current(drill: &Drill) -> Self {
+        let v = drill.view();
+        let camera = Camera {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+            yaw: v.yaw,
+            pitch: v.pitch,
+            roll: v.roll,
+        };
+        let weapon = Pose {
+            reload: drill.reload_progress(),
+            bolt: drill.bolt_progress(),
+            roll: v.roll,
+            yaw: v.yaw,
+            pitch: v.pitch,
+            motion: drill.weapon_motion(),
+            sight: drill.sight(),
+        };
+        Self { camera, weapon }
+    }
+
+    fn interpolate(self, mut next: Self, t: f32) -> Self {
+        if t >= 1. {
+            return next;
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let arc = |a: f32, b: f32| {
+            use std::f32::consts::{PI, TAU};
+            (a + ((b - a + PI).rem_euclid(TAU) - PI) * t).rem_euclid(TAU)
+        };
+        let a = self.camera;
+        let b = &mut next.camera;
+        b.x = mix(a.x, b.x);
+        b.y = mix(a.y, b.y);
+        b.z = mix(a.z, b.z);
+        b.yaw = arc(a.yaw, b.yaw);
+        b.pitch = mix(a.pitch, b.pitch);
+        b.roll = mix(a.roll, b.roll);
+        next.weapon.yaw = b.yaw;
+        next.weapon.pitch = b.pitch;
+        next.weapon.roll = b.roll;
+        let a = self.weapon.motion;
+        let b = &mut next.weapon.motion;
+        b.bob_phase = arc(a.bob_phase, b.bob_phase);
+        b.yaw_sway = mix(a.yaw_sway, b.yaw_sway);
+        b.yaw = mix(a.yaw, b.yaw);
+        b.pitch = mix(a.pitch, b.pitch);
+        b.roll = mix(a.roll, b.roll);
+        b.lateral = mix(a.lateral, b.lateral);
+        b.vertical = mix(a.vertical, b.vertical);
+        b.rearward = mix(a.rearward, b.rearward);
+        next
+    }
+}
+
 struct AppUi {
     terminal: Terminal,
     readout: SuitReadout,
     controls: Controls,
     drill: Option<Drill>,
+    previous: Option<CameraSample>,
+    alpha: f32,
     scene: SceneRenderer,
     foreground: Foreground,
     inspect: Option<Inspector>,
@@ -78,7 +144,14 @@ impl AppUi {
         }
     }
 
+    fn sample(&self, drill: &Drill) -> CameraSample {
+        let current = CameraSample::current(drill);
+        self.previous
+            .map_or(current, |prev| prev.interpolate(current, self.alpha))
+    }
     fn cancel(&mut self) {
+        self.previous = None;
+        self.alpha = 1.;
         self.terminal.cancel();
         self.controls.cancel();
         if let Some(drill) = &mut self.drill {
@@ -125,6 +198,10 @@ impl AppUi {
         landscape: bool,
     ) {
         if self.is_drill() {
+            // Android can coalesce the final drag into ACTION_UP.
+            if !down && landscape {
+                self.pointer_move(id, [x, y], viewport);
+            }
             let point = viewport.map_or([f32::NAN; 2], |v| v.local_xy(x, y));
             if let Some(inspect) = &mut self.inspect {
                 if down {
@@ -212,13 +289,20 @@ impl AppUi {
         InputStatus::Handled
     }
 
+    #[cfg(test)]
     fn step(&mut self) -> DrillAudio {
         if !self.is_live_drill() {
             return DrillAudio::default();
         }
-        let input = self.controls.take_input();
+        self.alpha = 1.;
+        self.step_batch(1)
+    }
+
+    fn step_batch(&mut self, remaining: u32) -> DrillAudio {
+        let input = self.controls.take_step(remaining);
         let sensitivity = self.terminal.settings().look.multiplier();
         if let Some(drill) = &mut self.drill {
+            self.previous = Some(CameraSample::current(drill));
             drill.step(
                 DrillInput {
                     forward: input.forward,
@@ -242,7 +326,11 @@ impl AppUi {
             if complete || failed {
                 self.controls.close_med();
             }
-            drill.take_audio()
+            let audio = drill.take_audio();
+            if audio.shot {
+                self.previous = None;
+            }
+            audio
         } else {
             DrillAudio::default()
         }
@@ -252,15 +340,7 @@ impl AppUi {
         let Some(drill) = &self.drill else {
             return;
         };
-        let view = drill.view();
-        let camera = Camera {
-            x: view.x,
-            y: view.y,
-            z: view.z,
-            yaw: view.yaw,
-            pitch: view.pitch,
-            roll: view.roll,
-        };
+        let CameraSample { camera, weapon } = self.sample(drill);
         self.scene.render_fighters_lit(
             &mut self.pixels,
             width,
@@ -291,21 +371,16 @@ impl AppUi {
         }));
         self.scene
             .traces(&mut self.pixels, width, height, camera, &self.traces);
-        self.foreground.render(
-            &mut self.pixels,
-            width,
-            height,
-            Pose {
-                reload: drill.reload_progress(),
-                bolt: drill.bolt_progress(),
-                roll: view.roll,
-                motion: drill.weapon_motion(),
-                sight: drill.sight(),
-            },
-        );
+        self.foreground
+            .render(&mut self.pixels, width, height, weapon);
         if self.terminal.settings().bodycam {
-            self.scene
-                .bodycam(&mut self.pixels, width, height, drill.elapsed());
+            self.scene.bodycam_motion(
+                &mut self.pixels,
+                width,
+                height,
+                drill.elapsed(),
+                drill.camera_effects(),
+            );
         }
     }
 
@@ -388,9 +463,11 @@ impl AppUi {
                 soup_cost: contract.soup_cost,
             },
             drill: None,
+            previous: None,
+            alpha: 1.,
             controls: Controls::default(),
             scene: SceneRenderer::default(),
-            foreground: Foreground::default(),
+            foreground: Foreground::gun_test(),
             inspect: None,
             dzek: None,
             traces: Vec::with_capacity(4),
@@ -410,7 +487,6 @@ struct GpuWindow {
     // Drop programs and buffers before the live EGL context.
     scene: ArenaGpu,
     egl: EglWindow,
-    foreground: Vec<[u8; 4]>,
     hud: Vec<[u8; 4]>,
     fighters: Vec<EnemyPose>,
 }
@@ -424,7 +500,6 @@ impl GpuWindow {
         Ok(Self {
             scene,
             egl,
-            foreground: vec![[0; 4]; n],
             hud: vec![[0; 4]; n],
             fighters: Vec::with_capacity(4),
         })
@@ -455,28 +530,7 @@ impl GpuWindow {
             0
         });
         if let Some(d) = ui.drill.as_ref().filter(|_| live) {
-            let v = d.view();
-            let camera = Camera {
-                x: v.x,
-                y: v.y,
-                z: v.z,
-                yaw: v.yaw,
-                pitch: v.pitch,
-                roll: v.roll,
-            };
-            self.foreground.fill([0; 4]);
-            ui.foreground.render(
-                &mut self.foreground,
-                hud::WIDTH,
-                hud::HEIGHT,
-                Pose {
-                    reload: d.reload_progress(),
-                    bolt: d.bolt_progress(),
-                    roll: v.roll,
-                    motion: d.weapon_motion(),
-                    sight: d.sight(),
-                },
-            );
+            let CameraSample { camera, weapon } = ui.sample(d);
             self.hud.fill([0; 4]);
             AppUi::battle_hud(d, &ui.controls, &mut self.hud);
             hud::frame_counter(&mut self.hud, ui.render_fps, true);
@@ -512,10 +566,8 @@ impl GpuWindow {
                 traces: &ui.traces,
                 time: d.elapsed(),
                 bodycam: ui.terminal.settings().bodycam,
-                foreground: Some(RgbaLayer {
-                    size,
-                    pixels: &self.foreground,
-                }),
+                foreground: weapon,
+                effects: d.camera_effects(),
                 hud: Some(RgbaLayer {
                     size,
                     pixels: &self.hud,
@@ -562,6 +614,16 @@ pub fn run(app: AndroidApp) {
     let preferences_dir = app.internal_data_path();
     if let Some(dir) = &preferences_dir {
         ui.terminal.set_settings(crate::preferences::load(dir));
+    }
+    // Decode the shared banks away from the first trigger/footstep.
+    if ui.terminal.settings().sfx {
+        let _ = std::thread::Builder::new()
+            .name("company-sfx".into())
+            .spawn(|| {
+                if let Err(e) = company_audio::DrillBank::new() {
+                    log::warn!("Sound bank: {e}");
+                }
+            });
     }
     let mut audio: Option<Mixer> = None;
     let mut audio_failed = false;
@@ -758,9 +820,14 @@ pub fn run(app: AndroidApp) {
         if active && active_now {
             accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
             while accumulated >= TICK {
-                let events = ui.step();
+                #[cfg(feature = "device-smoke")]
+                let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
+                let events = ui.step_batch((accumulated.as_nanos() / TICK.as_nanos()) as u32);
                 #[cfg(feature = "device-smoke")]
                 {
+                    if !aiming && ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.) {
+                        log::warn!("COMPANY_SMOKE shouldered");
+                    }
                     if events.shot {
                         log::warn!("COMPANY_SMOKE shot");
                     }
@@ -798,6 +865,7 @@ pub fn run(app: AndroidApp) {
                 audio_failed = false;
             }
         }
+        ui.alpha = accumulated.as_secs_f32() / TICK.as_secs_f32();
         clock = now;
         if redraw || (active_now && now >= next_frame) {
             if let Some(w) = &window {
@@ -823,7 +891,14 @@ pub fn run(app: AndroidApp) {
             next_frame = if next_frame > now {
                 next_frame
             } else {
-                (next_frame + interval).max(now)
+                // Keep the phase on minor overruns. A missed deadline must
+                // not request an extra back-to-back frame on a busy device.
+                let next = next_frame + interval;
+                if next <= now {
+                    now + interval
+                } else {
+                    next
+                }
             };
         }
     }
@@ -908,6 +983,41 @@ mod tests {
     use super::*;
 
     const SAFE: [usize; 4] = [89, 15, 1950, 879];
+
+    #[test]
+    fn interpolate_wraps_yaw_and_samples_both_layers_together() {
+        let mut a = CameraSample::current(&Drill::default());
+        let mut b = a;
+        a.camera.yaw = std::f32::consts::TAU - 0.1;
+        b.camera.yaw = 0.1;
+        b.camera.roll = 0.13;
+        b.weapon.motion.lateral = 0.02;
+        let mid = a.interpolate(b, 0.5);
+        assert!(mid.camera.yaw.cos() > 0.9999);
+        assert_eq!(mid.camera.roll, 0.065);
+        assert_eq!(mid.weapon.roll, mid.camera.roll);
+        assert_eq!(mid.weapon.yaw, mid.camera.yaw);
+        assert_eq!(mid.weapon.motion.lateral, 0.01);
+    }
+
+    #[test]
+    fn drag_on_release_survives_a_four_tick_frame_without_duplicate_fire() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        let v = viewport(&ui);
+        edge(&mut ui, 2, [260., 100.], true);
+        edge(&mut ui, 2, [276., 92.], false);
+        let mut total = 0.;
+        for remaining in (1..=4).rev() {
+            ui.step_batch(remaining);
+            total += 16. * v.scale * 0.004 / 4.;
+            let view = ui.drill.as_ref().unwrap().view();
+            assert!((view.yaw - total).abs() < 1e-5);
+            assert!((view.pitch - total * 0.5).abs() < 1e-5);
+        }
+        assert!(!ui.step().shot);
+        assert!((ui.drill.as_ref().unwrap().view().yaw - total).abs() < 1e-5);
+    }
 
     fn viewport(ui: &AppUi) -> Viewport {
         let (w, h) = ui.frame_size();

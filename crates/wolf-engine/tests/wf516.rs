@@ -58,3 +58,45 @@ fn reload_moves_only_expected_parts_and_reseats_exactly() {
         Err(ViewmodelError::OutputBufferTooSmall)
     );
 }
+
+#[test]
+fn field_sleeves_keep_the_anchors_and_gpu_translations_follow_the_cpu() {
+    use wolf_engine::wf516::{field_mesh, part_offsets};
+    let field = field_mesh().unwrap();
+    let dzek = mesh().unwrap();
+    assert_eq!(field.grip_anchors, dzek.grip_anchors);
+    assert_eq!(field.muzzle_socket, dzek.muzzle_socket);
+    assert_eq!(field.triangles().len(), 3914);
+    for (a, b) in field.triangles().iter().zip(dzek.triangles()) {
+        if matches!(a.part, MeshPart::GripPaw | MeshPart::SupportPaw) {
+            assert!(a.uv.is_none());
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+    let mut posed = field.triangles().to_vec();
+    for (t, b) in [
+        (0., 0.),
+        (0.13, 0.),
+        (0.31, 0.),
+        (0.68, 0.),
+        (0.84, 0.),
+        (1., 0.5),
+    ] {
+        let [mag, paw, bolt] = part_offsets(t, b);
+        field.pose_into(t, b, &mut posed).unwrap();
+        for (a, b) in field.triangles().iter().zip(&posed) {
+            let offset = match a.part {
+                MeshPart::Magazine => mag,
+                MeshPart::SupportPaw => paw,
+                MeshPart::Bolt => bolt,
+                _ => [0.; 3],
+            };
+            for (rest, p) in a.points.iter().zip(b.points) {
+                for i in 0..3 {
+                    assert!((rest[i] + offset[i] - p[i]).abs() < 1e-6);
+                }
+            }
+        }
+    }
+}

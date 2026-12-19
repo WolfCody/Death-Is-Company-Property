@@ -46,10 +46,11 @@ mesh regenerated from a screenshot or the separately stored old AK OBJ.
 The module exposes a cached model-space mesh and allocation-free pose
 writing into renderer-owned memory. It retains the original geometry,
 colors, UV selectors, hand anchors, magazine pivot, optic alignment
-height and muzzle socket. The station renderer still needs to consume
-the mesh and implement the original metal/optic material selectors and
-Dzek atlas sampling. No gameplay, Android entry point or other model is
-changed by this port.
+height and muzzle socket. GuNTest uses the field Wolf variant from
+Dungeon `7402c2765`, including the fitted cuffs and coat colors. The
+camouflage atlas remains available to the Dzek variant. The GLES 3 pass
+draws the metal and optic materials in `guntest_gpu/rifle.frag`. Clean
+stills and the CPU fallback use `company-ui/src/viewmodel.rs`.
 
 ## First playable contract asset scope
 

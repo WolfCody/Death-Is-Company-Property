@@ -17,10 +17,13 @@ pub struct Pose {
     pub roll: f32,
     pub motion: Offsets,
     pub sight: f32,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 #[derive(Default)]
 pub struct Foreground {
+    field: bool,
     depth: Vec<f32>,
     depth_size: (usize, usize),
     dirty_depth: Option<Bounds>,
@@ -57,6 +60,13 @@ impl Bounds {
 }
 
 impl Foreground {
+    pub fn gun_test() -> Self {
+        Self {
+            field: true,
+            ..Self::default()
+        }
+    }
+
     /// Draw over opaque CPU-world pixels or into a cleared premultiplied RGBA
     /// overlay. The latter can be sampled with ONE, ONE_MINUS_SRC_ALPHA.
     pub fn render(
@@ -75,13 +85,24 @@ impl Foreground {
         let Some(pixels) = pixels.get_mut(..len) else {
             return false;
         };
-        if ![pose.reload, pose.bolt, pose.roll, pose.sight]
-            .into_iter()
-            .all(f32::is_finite)
+        if ![
+            pose.reload,
+            pose.bolt,
+            pose.roll,
+            pose.sight,
+            pose.yaw,
+            pose.pitch,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
         {
             return false;
         }
-        let Ok(mesh) = wf516::mesh() else {
+        let Ok(mesh) = (if self.field {
+            wf516::field_mesh()
+        } else {
+            wf516::mesh()
+        }) else {
             return false;
         };
         let key = (pose.reload.to_bits(), pose.bolt.to_bits());
@@ -123,7 +144,22 @@ impl Foreground {
                 self.depth[y * width + bounds.x.0..y * width + bounds.x.1].fill(0.0);
             }
         }
-        let atlas = DzekAtlas::load().ok();
+        let atlas = if self.field {
+            None
+        } else {
+            DzekAtlas::load().ok()
+        };
+        let (sy, cy) = pose.yaw.sin_cos();
+        let (sp, cp) = pose.pitch.sin_cos();
+        let (sr, cr) = pose.roll.sin_cos();
+        let right = -0.34 * cy - 0.46 * sy;
+        let along = -0.34 * sy + 0.46 * cy;
+        let up = 0.82 * cp - along * sp;
+        let light_dir = unit([
+            right * cr - up * sr,
+            up * cr + right * sr,
+            along * cp + 0.82 * sp,
+        ]);
         let rig = Wf516Rig::with_sight(pose.motion, pose.roll, pose.sight);
         let transform = |point| rig.point(point);
         for (out, &(ti, pi)) in self.transformed.iter_mut().zip(&self.representatives) {
@@ -148,16 +184,22 @@ impl Foreground {
         {
             let (index, triangle) = triangle;
             let points = self.corner_ids[index].map(|id| self.transformed[id]);
-            let n = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
-            // Two-sided diffuse light also keeps the authentic wolf palms
-            // legible against shaded walls. Uses original material RGB.
-            let light = (0.69 + 0.36 * dot(n, [-0.35, 0.70, -0.62]).abs()).clamp(0.0, 1.1);
+            // Camera-space basis is left-handed, so reverse winding.
+            let n = unit(cross(sub(points[2], points[0]), sub(points[1], points[0])));
+            let light = 0.62 + 0.35 * dot(n, light_dir).max(0.);
             let uv = triangle.uv.unwrap_or([[0.0; 2]; 3]);
             let verts = std::array::from_fn(|i| Vertex {
                 p: points[i],
                 uv: uv[i],
             });
-            raster.clipped(verts, triangle.base_color.map(|v| v * 3.2 * light));
+            raster.clipped(
+                verts,
+                Material {
+                    rgb: triangle.base_color,
+                    normal: n,
+                    light,
+                },
+            );
         }
         // Localized visual flash at the original muzzle socket, never a
         // full-screen flash. Render after the foreground to avoid hiding it.
@@ -171,7 +213,7 @@ impl Foreground {
                 width,
                 height,
                 [x, y],
-                ((pose.bolt - 0.30) / 0.70).min(1.0),
+                ((pose.bolt - 0.30) / 0.70).min(1.0) * (1. - 0.8 * pose.sight),
             );
         }
         true
@@ -214,11 +256,11 @@ struct Raster<'a> {
 }
 
 impl Raster<'_> {
-    fn clipped(&mut self, verts: [Vertex; 3], color: Vec3) {
+    fn clipped(&mut self, verts: [Vertex; 3], material: Material) {
         // Most held-weapon faces do not touch the clipping plane.
         let visible = verts.map(|v| v.p[2] >= NEAR);
         if visible == [true; 3] {
-            self.triangle(verts, color);
+            self.triangle(verts, material);
             return;
         }
         if visible == [false; 3] {
@@ -248,11 +290,11 @@ impl Raster<'_> {
             }
         }
         for i in 1..count.saturating_sub(1) {
-            self.triangle([poly[0], poly[i], poly[i + 1]], color);
+            self.triangle([poly[0], poly[i], poly[i + 1]], material);
         }
     }
 
-    fn triangle(&mut self, verts: [Vertex; 3], color: Vec3) {
+    fn triangle(&mut self, verts: [Vertex; 3], material: Material) {
         let f = self.height as f32 * FOCAL_PER_HEIGHT;
         let v = verts.map(|v| {
             let inv = v.p[2].recip();
@@ -315,34 +357,82 @@ impl Raster<'_> {
                 if z <= self.depth[i] {
                     continue;
                 }
-                self.depth[i] = z;
                 let u = (uvz[0][0] * l[0] + uvz[1][0] * l[1] + uvz[2][0] * l[2]) / z;
                 let v = (uvz[0][1] * l[0] + uvz[1][1] * l[1] + uvz[2][1] * l[2]) / z;
-                if u >= 19.5 {
-                    tint_optic(&mut self.pixels[i]);
-                    continue;
-                }
-                let tex = if u < 0.0 {
-                    self.atlas.map_or([45, 49, 57], |a| a.sample(-1.0 - u, v))
+                let ray = [
+                    (px - self.width as f32 * 0.5) / f,
+                    (self.height as f32 * 0.5 - py) / f,
+                    1.,
+                ];
+                let rgb = if u >= 19.5 {
+                    // The projected aperture itself clips the luminous reticle.
+                    // Clear glass writes neither colour nor depth.
+                    let Some(mark) = reticle(ray, f.recip()) else {
+                        continue;
+                    };
+                    mark
                 } else {
-                    // Original mesh UVs stay attached to moving metal; mild
-                    // grain restores legibility without replacing the source palette.
-                    let sample = ((u * 207.0).floor() as i32).wrapping_mul(9721)
-                        ^ ((v * 173.0).floor() as i32).wrapping_mul(3149);
-                    [228 + (sample & 27) as u8; 3]
+                    material.shade(u, v, ray, self.atlas)
                 };
-                let c = std::array::from_fn::<_, 3, _>(|k| {
-                    (f32::from(tex[k]) * color[k]).clamp(0.0, 255.0) as u8
-                });
-                self.pixels[i] = [c[0], c[1], c[2], 255];
+                self.depth[i] = z;
+                self.pixels[i] = [rgb[0], rgb[1], rgb[2], 255];
             }
         }
     }
 }
 
-fn tint_optic(pixel: &mut [u8; 4]) {
-    for (c, tint) in pixel.iter_mut().zip([48_u16, 104, 110, 255]) {
-        *c = ((u16::from(*c) * 218 + tint * 37) / 255) as u8;
+#[derive(Clone, Copy)]
+struct Material {
+    rgb: Vec3,
+    normal: Vec3,
+    light: f32,
+}
+
+fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let k = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    k * k * (3. - 2. * k)
+}
+
+fn reticle(ray: Vec3, pixel: f32) -> Option<[u8; 3]> {
+    let r = (ray[0] * ray[0] + ray[1] * ray[1]).sqrt();
+    let aa = (pixel * (ray[0].abs() + ray[1].abs()) / r.max(pixel * 0.5)).max(0.0005);
+    if r > 0.005f32.max(aa * 0.96) && (r - 0.020).abs() > 0.0017f32.max(aa * 0.54) {
+        return None;
+    }
+    let core = 1. - smooth(0.001, 0.004 + aa, r);
+    Some([255, ((0.035 + 0.32 * core) * 255.).round() as u8, 6])
+}
+
+// Same rest-space material coordinates and hash as the source GLES pass.
+fn grain(x: f32, y: f32) -> f32 {
+    let fract = |n: f32| n - n.floor();
+    let a = fract(x.floor() * 0.1031);
+    let b = fract(y.floor() * 0.1031);
+    let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
+    fract(((a + d) + (b + d)) * (a + d))
+}
+impl Material {
+    fn shade(self, u: f32, v: f32, ray: Vec3, atlas: Option<&DzekAtlas>) -> [u8; 3] {
+        let mut rgb = self.rgb;
+        if (7.0..14.).contains(&u) {
+            let x = u * 382.;
+            let y = v * 382.;
+            let texture = grain(x, y);
+            if rgb[0] > 2. * rgb[1] {
+                return rgb.map(|c| (c * (3.25 + 0.45 * texture) * 255.).round() as u8);
+            }
+            let cut = grain(x * 0.085, y + x * 0.25);
+            let scuff = smooth(0.93, 1., cut) * smooth(0.35, 1., texture);
+            let edge = 1. - dot(self.normal, unit(ray)).abs();
+            let wear = [0.095, 0.089, 0.084];
+            rgb = std::array::from_fn(|i| {
+                rgb[i] * (0.78 + 0.32 * texture) + wear[i] * scuff + 0.022 * edge * edge
+            });
+        } else if u < 0. {
+            let tex = atlas.map_or([36, 36, 41], |a| a.sample(-1. - u, v));
+            rgb = std::array::from_fn(|i| rgb[i] * f32::from(tex[i]) / 255.);
+        }
+        rgb.map(|c| ((c * self.light * 3.2 + 0.025) * 255.).round() as u8)
     }
 }
 
@@ -373,12 +463,35 @@ fn unit(a: Vec3) -> Vec3 {
 mod tests {
     use super::*;
     #[test]
-    fn overlay_tints_keep_premultiplied_alpha() {
-        let mut optic = [0; 4];
-        tint_optic(&mut optic);
-        assert_eq!(optic, [6, 15, 15, 37]);
-        tint_optic(&mut optic);
-        assert!(optic[3] > 37 && optic[3] < 255);
+    fn sight_only_emits_on_the_lens_and_clear_pixels_show_the_world() {
+        let mut fg = Foreground::gun_test();
+        for (w, h) in [(480, 216), (1280, 576)] {
+            let mut frame = vec![[0; 4]; w * h];
+            let center = h / 2 * w + w / 2;
+            assert!(fg.render(&mut frame, w, h, Pose::default()));
+            assert_eq!(frame[center], [0; 4]);
+            frame.fill([0; 4]);
+            let pose = Pose {
+                sight: 1.,
+                roll: 0.13,
+                motion: Offsets {
+                    kick: 0.19,
+                    yaw: 0.1,
+                    pitch: -0.06,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(fg.render(&mut frame, w, h, pose));
+            assert_eq!(frame[center][0], 255);
+            assert!(frame[center][1] < 100);
+            let ring = (h as f32 * FOCAL_PER_HEIGHT * 0.020) as usize;
+            assert_eq!(frame[center + ring][0], 255);
+            assert_eq!(frame[center + ring + 3], [0; 4]);
+        }
+    }
+    #[test]
+    fn overlay_flash_keeps_premultiplied_alpha() {
         let background = [0; 4];
         let mut overlay = vec![background; 32 * 24];
         flash(&mut overlay, 32, 24, [16.0, 12.0], 1.0);
