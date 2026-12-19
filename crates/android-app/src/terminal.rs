@@ -4,140 +4,339 @@ use android_activity::{
     ndk::{hardware_buffer_format::HardwareBufferFormat, native_window::NativeWindow},
     AndroidApp, InputStatus, MainEvent, PollEvent,
 };
-use company_ui::{Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH};
+use company_game::drill::{Drill, DrillInput};
+use company_ui::{
+    hud::{self, Controls},
+    test_scene::{Camera, SceneRenderer},
+    Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH,
+};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_nanos(16_666_667);
+const FRAME: Duration = Duration::from_nanos(33_333_333);
+
+struct AppUi {
+    terminal: Terminal,
+    readout: SuitReadout,
+    controls: Controls,
+    drill: Option<Drill>,
+    scene: SceneRenderer,
+    targets: Vec<(f32, f32, bool)>,
+    pixels: Vec<[u8; 4]>,
+    columns: Vec<Option<usize>>,
+}
+
+impl AppUi {
+    fn is_drill(&self) -> bool {
+        self.terminal.screen() == Screen::Drill
+    }
+
+    fn frame_size(&self) -> (usize, usize) {
+        if self.is_drill() {
+            (hud::WIDTH, hud::HEIGHT)
+        } else {
+            (WIDTH, HEIGHT)
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.terminal.cancel();
+        self.controls.cancel();
+    }
+
+    fn back(&mut self) {
+        if self.is_drill() {
+            self.drill = None;
+        }
+        self.cancel();
+        self.terminal.back();
+    }
+
+    fn route(&mut self, event: &InputEvent<'_>, viewport: Option<Viewport>) -> InputStatus {
+        match event {
+            InputEvent::MotionEvent(motion) => match motion.action() {
+                MotionAction::Cancel => self.cancel(),
+                MotionAction::Move if self.is_drill() => {
+                    if let Some(v) = viewport {
+                        for p in motion.pointers() {
+                            self.controls
+                                .moved(p.pointer_id(), v.local_xy(p.x(), p.y()));
+                        }
+                    }
+                }
+                MotionAction::Down
+                | MotionAction::Up
+                | MotionAction::PointerDown
+                | MotionAction::PointerUp => {
+                    let index = motion.pointer_index();
+                    if index < motion.pointer_count() {
+                        let p = motion.pointer_at_index(index);
+                        let is_down = matches!(
+                            motion.action(),
+                            MotionAction::Down | MotionAction::PointerDown
+                        );
+                        let id = p.pointer_id();
+                        if self.is_drill() {
+                            let point =
+                                viewport.map_or([f32::NAN; 2], |v| v.local_xy(p.x(), p.y()));
+                            if is_down {
+                                self.controls.down(id, point);
+                            } else {
+                                self.controls.up(id, point);
+                            }
+                            if self.controls.take_exit() {
+                                self.back();
+                            }
+                        } else {
+                            let point = viewport.and_then(|v| v.logical(p.x(), p.y()));
+                            if is_down {
+                                self.terminal.touch_down(id, point);
+                            } else {
+                                self.terminal.touch_up(id, point);
+                                if self.is_drill() {
+                                    self.drill = Some(Drill::default());
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            InputEvent::KeyEvent(key)
+                if key.key_code() == Keycode::Back
+                    && self.terminal.screen() != Screen::Terminal =>
+            {
+                if key.action() == KeyAction::Up {
+                    self.back();
+                }
+            }
+            _ => return InputStatus::Unhandled,
+        }
+        InputStatus::Handled
+    }
+
+    fn step(&mut self) {
+        let input = self.controls.take_input();
+        if let Some(drill) = &mut self.drill {
+            drill.step(
+                DrillInput {
+                    forward: input.forward,
+                    strafe: input.strafe,
+                    look_x: input.look_x,
+                    look_y: input.look_y,
+                    lean: input.lean,
+                    fire: input.fire,
+                    reload: input.reload,
+                },
+                TICK.as_secs_f32(),
+            );
+        }
+    }
+
+    fn frame(&mut self, landscape: bool) {
+        if let Some(drill) = &self.drill {
+            if !landscape {
+                hud::rotate_notice(&mut self.pixels);
+                return;
+            }
+            let view = drill.view();
+            self.targets.clear();
+            self.targets.extend(drill.targets());
+            self.scene.render(
+                &mut self.pixels,
+                hud::WIDTH,
+                hud::HEIGHT,
+                Camera {
+                    x: view.x,
+                    y: view.y,
+                    z: view.z,
+                    yaw: view.yaw,
+                    pitch: view.pitch,
+                    roll: view.roll,
+                },
+                |x, y| {
+                    matches!(
+                        drill.cell(x, y),
+                        wolf_engine::Cell::Wall | wolf_engine::Cell::Void
+                    )
+                },
+                &self.targets,
+            );
+            let (loaded, reserve) = drill.ammo();
+            hud::overlay(
+                &mut self.pixels,
+                &self.controls,
+                hud::Readout {
+                    health: drill.health(),
+                    loaded,
+                    reserve,
+                    contacts: drill.hostile_count(),
+                    reload_fraction: drill.reload_progress(),
+                },
+            );
+        } else {
+            self.terminal.render(self.readout, &mut self.pixels);
+        }
+    }
+}
 
 pub fn run(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_tag("CompanyProperty"));
     let contract = company_game::Contract::default();
-    // A suit check is safe at the terminal; a playable shift will own its
-    // simulation clock once the 3D scene and gameplay input are connected.
-    let readout = SuitReadout {
-        health: contract.player.health.clamp(0.0, 100.0) as u8,
-        salvage: contract.salvage,
-        debt: contract.debt,
-        soup_cost: contract.soup_cost,
+    let mut ui = AppUi {
+        terminal: Terminal::default(),
+        readout: SuitReadout {
+            health: contract.player.health.clamp(0., 100.) as u8,
+            salvage: contract.salvage,
+            debt: contract.debt,
+            soup_cost: contract.soup_cost,
+        },
+        drill: None,
+        controls: Controls::default(),
+        scene: SceneRenderer::default(),
+        targets: Vec::with_capacity(4),
+        columns: Vec::new(),
+        pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
     };
-    let mut state = Terminal::default();
-    let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
     let mut window: Option<NativeWindow> = None;
     let mut running = true;
+    let mut focused = false;
+    let mut resumed = false;
     let mut redraw = false;
+    let mut clock = Instant::now();
+    let mut next_frame = clock;
+    let mut accumulated = Duration::ZERO;
     while running {
-        app.poll_events(None, |event| match event {
-            PollEvent::Main(MainEvent::InitWindow { .. }) => {
-                window = app.native_window();
-                if let Some(w) = &window {
-                    if let Err(error) =
-                        w.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8A8_UNORM))
-                    {
-                        log::warn!("Could not request RGBA window: {error}");
+        let active = resumed
+            && focused
+            && ui.is_drill()
+            && window.as_ref().is_some_and(|w| w.width() > w.height());
+        app.poll_events(
+            active.then_some(Duration::from_millis(8)),
+            |event| match event {
+                PollEvent::Main(MainEvent::InitWindow { .. }) => {
+                    window = app.native_window();
+                    if let Some(w) = &window {
+                        if let Err(e) =
+                            w.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8A8_UNORM))
+                        {
+                            log::warn!("Could not request RGBA window: {e}");
+                        }
+                    }
+                    redraw = true;
+                }
+                PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+                    ui.cancel();
+                    window = None;
+                }
+                PollEvent::Main(MainEvent::RedrawNeeded { .. }) => {
+                    if let Some(w) = &window {
+                        paint(&app, w, &mut ui);
+                        redraw = false;
                     }
                 }
-                redraw = true;
-            }
-            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
-                state.cancel();
-                window = None;
-            }
-            PollEvent::Main(MainEvent::RedrawNeeded { .. }) => {
-                if let Some(w) = &window {
-                    paint(&app, w, &state, readout, &mut pixels);
-                    redraw = false;
+                PollEvent::Main(
+                    MainEvent::WindowResized { .. }
+                    | MainEvent::ContentRectChanged { .. }
+                    | MainEvent::ConfigChanged { .. },
+                ) => {
+                    ui.cancel();
+                    redraw = true;
                 }
-            }
-            PollEvent::Main(
-                MainEvent::WindowResized { .. }
-                | MainEvent::ContentRectChanged { .. }
-                | MainEvent::ConfigChanged { .. }
-                | MainEvent::LostFocus
-                | MainEvent::Pause,
-            ) => {
-                state.cancel();
-                redraw = true;
-            }
-            PollEvent::Main(MainEvent::GainedFocus | MainEvent::Resume { .. }) => redraw = true,
-            PollEvent::Main(MainEvent::Destroy) => running = false,
-            _ => {}
-        });
+                PollEvent::Main(MainEvent::LostFocus) => {
+                    focused = false;
+                    ui.cancel();
+                }
+                PollEvent::Main(MainEvent::Pause) => {
+                    resumed = false;
+                    ui.cancel();
+                }
+                PollEvent::Main(MainEvent::GainedFocus) => {
+                    focused = true;
+                    redraw = true;
+                }
+                PollEvent::Main(MainEvent::Resume { .. }) => {
+                    resumed = true;
+                    redraw = true;
+                }
+                PollEvent::Main(MainEvent::Destroy) => running = false,
+                _ => {}
+            },
+        );
         if !running {
             break;
         }
-        let viewport = window
-            .as_ref()
-            .and_then(|w| fit(&app, w.width().max(0) as usize, w.height().max(0) as usize));
         if let Ok(mut input) = app.input_events_iter() {
             while input.next(|event| {
-                match event {
-                    InputEvent::MotionEvent(motion) => match motion.action() {
-                        MotionAction::Cancel => {
-                            redraw |= state.cancel();
-                        }
-                        MotionAction::Down
-                        | MotionAction::Up
-                        | MotionAction::PointerDown
-                        | MotionAction::PointerUp => {
-                            let idx = motion.pointer_index();
-                            if idx < motion.pointer_count() {
-                                let pointer = motion.pointer_at_index(idx);
-                                let logical =
-                                    viewport.and_then(|v| v.logical(pointer.x(), pointer.y()));
-                                let changed = match motion.action() {
-                                    MotionAction::Down | MotionAction::PointerDown => {
-                                        state.touch_down(pointer.pointer_id(), logical)
-                                    }
-                                    _ => state.touch_up(pointer.pointer_id(), logical),
-                                };
-                                redraw |= changed;
-                            }
-                        }
-                        _ => {}
-                    },
-                    InputEvent::KeyEvent(key) if key.key_code() == Keycode::Back => {
-                        if state.screen() == Screen::Terminal {
-                            return InputStatus::Unhandled;
-                        }
-                        if key.action() == KeyAction::Up {
-                            redraw |= state.back();
-                        }
-                    }
-                    _ => return InputStatus::Unhandled,
+                // Re-evaluate after switching panels mid-batch; the new screen
+                // uses a different virtual view and different pointer roles.
+                let view = window.as_ref().and_then(|w| {
+                    fit(
+                        &app,
+                        w.width().max(0) as usize,
+                        w.height().max(0) as usize,
+                        ui.frame_size(),
+                    )
+                });
+                let status = ui.route(event, view);
+                if !active && matches!(status, InputStatus::Handled) {
+                    redraw = true;
                 }
-                InputStatus::Handled
+                status
             }) {}
         }
-        if redraw {
+        let now = Instant::now();
+        let active_now = resumed
+            && focused
+            && ui.is_drill()
+            && window.as_ref().is_some_and(|w| w.width() > w.height());
+        if active && active_now {
+            accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
+            while accumulated >= TICK {
+                ui.step();
+                accumulated -= TICK;
+            }
+        } else {
+            accumulated = Duration::ZERO;
+            if !active_now {
+                next_frame = now;
+            }
+        }
+        clock = now;
+        if redraw || (active_now && now >= next_frame) {
             if let Some(w) = &window {
-                paint(&app, w, &state, readout, &mut pixels);
+                paint(&app, w, &mut ui);
             }
             redraw = false;
+            next_frame = now + FRAME;
         }
     }
 }
 
-fn fit(app: &AndroidApp, width: usize, height: usize) -> Option<Viewport> {
-    let area = app.content_rect();
-    let left = (area.left.max(0) as usize).min(width);
-    let top = (area.top.max(0) as usize).min(height);
-    let right = (area.right.max(0) as usize).min(width);
-    let bottom = (area.bottom.max(0) as usize).min(height);
-    if right > left && bottom > top {
-        Viewport::fit(left, top, right - left, bottom - top)
+fn fit(
+    app: &AndroidApp,
+    width: usize,
+    height: usize,
+    (canvas_w, canvas_h): (usize, usize),
+) -> Option<Viewport> {
+    let content = app.content_rect();
+    let left = (content.left.max(0) as usize).min(width);
+    let top = (content.top.max(0) as usize).min(height);
+    let right = (content.right.max(0) as usize).min(width);
+    let bottom = (content.bottom.max(0) as usize).min(height);
+    let r = if right > left && bottom > top {
+        [left, top, right - left, bottom - top]
     } else {
-        // Before the first content-rect event, keep away from screen edges.
         let x = width / 16;
         let y = height / 12;
-        Viewport::fit(x, y, width - 2 * x, height - 2 * y)
-    }
+        [x, y, width - 2 * x, height - 2 * y]
+    };
+    Viewport::fit_canvas(r, canvas_w, canvas_h)
 }
 
-fn paint(
-    app: &AndroidApp,
-    window: &NativeWindow,
-    state: &Terminal,
-    readout: SuitReadout,
-    pixels: &mut [[u8; 4]],
-) {
-    state.render(readout, pixels);
+fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
+    ui.frame(window.width() > window.height());
+    let size = ui.frame_size();
     let Ok(mut buffer) = window.lock(None) else {
         return;
     };
@@ -147,16 +346,31 @@ fn paint(
     ) {
         return;
     }
-    let viewport = fit(app, buffer.width(), buffer.height());
+    let viewport = fit(app, buffer.width(), buffer.height(), size);
     let Some(lines) = buffer.lines() else {
         return;
     };
     let outside = [7, 10, 12, 255];
+    // Mapping the axes once per frame avoids floating-point divisions for each
+    // screen pixel. Keep reuse at the logical scene resolution.
+    let xs = &mut ui.columns;
+    xs.clear();
     for (y, line) in lines.enumerate() {
-        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
-            let color = viewport
-                .and_then(|v| v.logical(x as f32 + 0.5, y as f32 + 0.5))
-                .map_or(outside, |(x, y)| pixels[y * WIDTH + x]);
+        if xs.is_empty() {
+            xs.extend((0..line.len() / 4).map(|x| {
+                let v = viewport?;
+                let [u, _] = v.local_xy(x as f32 + 0.5, v.top);
+                ((0.0..size.0 as f32).contains(&u)).then_some(u as usize)
+            }));
+        }
+        let source_y = viewport.and_then(|v| {
+            let [_, sy] = v.local_xy(v.left, y as f32 + 0.5);
+            ((0.0..size.1 as f32).contains(&sy)).then_some(sy as usize)
+        });
+        for (pixel, sx) in line.chunks_exact_mut(4).zip(xs.iter()) {
+            let color = source_y
+                .zip(*sx)
+                .map_or(outside, |(y, x)| ui.pixels[y * size.0 + x]);
             for (dest, channel) in pixel.iter_mut().zip(color) {
                 dest.write(channel);
             }

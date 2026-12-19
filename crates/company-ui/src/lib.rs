@@ -2,6 +2,9 @@
 //! Platform-independent presentation for the corporate terminal and suit HUD.
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 
+pub mod hud;
+pub mod test_scene;
+
 pub const WIDTH: usize = 360;
 pub const HEIGHT: usize = 240;
 type Color = [u8; 4];
@@ -22,6 +25,7 @@ pub enum Screen {
     Terminal,
     Briefing,
     Suit,
+    Drill,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +50,7 @@ const fn rect(x: usize, y: usize, w: usize, h: usize) -> Rect {
 
 const BACK: Rect = rect(16, 181, 104, 44);
 const NEXT: Rect = rect(128, 181, 216, 44);
+const DRILL: Rect = rect(135, 181, 209, 44);
 const OPEN: Rect = rect(16, 181, 328, 44);
 
 /// Uniform fit into the safe content area. Input uses the same fit as painting.
@@ -54,25 +59,36 @@ pub struct Viewport {
     pub left: f32,
     pub top: f32,
     pub scale: f32,
+    width: usize,
+    height: usize,
 }
 
 impl Viewport {
     pub fn fit(left: usize, top: usize, width: usize, height: usize) -> Option<Self> {
-        if width == 0 || height == 0 {
+        Self::fit_canvas([left, top, width, height], WIDTH, HEIGHT)
+    }
+
+    pub fn fit_canvas([left, top, width, height]: [usize; 4], w: usize, h: usize) -> Option<Self> {
+        if width == 0 || height == 0 || w == 0 || h == 0 {
             return None;
         }
-        let scale = (width as f32 / WIDTH as f32).min(height as f32 / HEIGHT as f32);
+        let scale = (width as f32 / w as f32).min(height as f32 / h as f32);
         Some(Self {
-            left: left as f32 + (width as f32 - WIDTH as f32 * scale) * 0.5,
-            top: top as f32 + (height as f32 - HEIGHT as f32 * scale) * 0.5,
+            left: left as f32 + (width as f32 - w as f32 * scale) * 0.5,
+            top: top as f32 + (height as f32 - h as f32 * scale) * 0.5,
             scale,
+            width: w,
+            height: h,
         })
     }
 
+    pub fn local_xy(self, x: f32, y: f32) -> [f32; 2] {
+        [(x - self.left) / self.scale, (y - self.top) / self.scale]
+    }
+
     pub fn logical(self, x: f32, y: f32) -> Option<(usize, usize)> {
-        let x = (x - self.left) / self.scale;
-        let y = (y - self.top) / self.scale;
-        if (0.0..WIDTH as f32).contains(&x) && (0.0..HEIGHT as f32).contains(&y) {
+        let [x, y] = self.local_xy(x, y);
+        if (0.0..self.width as f32).contains(&x) && (0.0..self.height as f32).contains(&y) {
             Some((x as usize, y as usize))
         } else {
             None
@@ -84,6 +100,7 @@ impl Viewport {
 enum Button {
     Back,
     Next,
+    Drill,
 }
 
 #[derive(Default)]
@@ -104,6 +121,7 @@ impl Terminal {
             Screen::Terminal if in_rect(OPEN) => Some(Button::Next),
             Screen::Briefing if in_rect(NEXT) => Some(Button::Next),
             Screen::Briefing | Screen::Suit if in_rect(BACK) => Some(Button::Back),
+            Screen::Suit if in_rect(DRILL) => Some(Button::Drill),
             _ => None,
         }
     }
@@ -129,11 +147,12 @@ impl Terminal {
                 Button::Back => {
                     self.back();
                 }
+                Button::Drill => self.screen = Screen::Drill,
                 Button::Next => {
                     self.screen = match self.screen {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
-                        Screen::Suit => Screen::Suit,
+                        Screen::Suit | Screen::Drill => self.screen,
                     };
                 }
             }
@@ -151,6 +170,7 @@ impl Terminal {
         self.screen = match self.screen {
             Screen::Terminal | Screen::Briefing => Screen::Terminal,
             Screen::Suit => Screen::Briefing,
+            Screen::Drill => Screen::Suit,
         };
         changed
     }
@@ -171,6 +191,7 @@ impl Terminal {
         c.text(27, 11, "DIC/P  //  CREW TERMINAL", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
+            Screen::Drill => return false,
             Screen::Terminal => {
                 c.text(16, 43, "SALVAGE DIVISION", 1, TEAL);
                 c.text(16, 64, "DEATH IS", 2, WHITE);
@@ -208,7 +229,12 @@ impl Terminal {
                 c.text(16, 141, &format!("DEBT {} CR", data.debt), 1, AMBER);
                 c.text(16, 158, &format!("SOUP {} CR", data.soup_cost), 1, MUTED);
                 c.button(BACK, "< BACK", false, self.is_pressed(Button::Back));
-                c.text(132, 199, "FIELD LINK OFFLINE", 1, MUTED);
+                c.button(
+                    DRILL,
+                    "GUNTEST  /  LAB",
+                    true,
+                    self.is_pressed(Button::Drill),
+                );
             }
         }
         true

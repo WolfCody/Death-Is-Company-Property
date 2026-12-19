@@ -19,3 +19,9 @@ The GuNTest source is GPL-3.0-or-later. Port only isolated Rust systems after re
 The first commit establishes simulation and Android NativeActivity packaging. The next milestone is the Rust-owned 3D renderer and touch HUD; an Android APK that boots is not considered a playable 3D build until arena geometry, camera, input and combat are rendered and exercised on device.
 
 The preflight suit check reads the contract's actual health, salvage, debt and soup price without advancing the simulation. Android redraws the software surface on input or lifecycle changes, not every frame. The terminal surface is separate from the future station renderer and does not implement a second gameplay mode.
+
+## GuNTest mobile prototype
+
+The test has its own in-memory session and uses the original 27×26 Dungeon GuNTest wall layout and four spawn positions from 67b76d483e4ad699a2cfa793d67c8b5344999dcd. The lightweight Rust renderer draws perspective geometry, clips at the near plane, and depth-tests walls and simple target silhouettes. The drill reuses the Company's existing basic opponent AI, not the full Dungeon squad tactics, materials, or player model.
+
+The HUD uses a Company-styled four-finger layout: left thumb moves, right thumb looks, separate index-finger controls hold a lean or shoot. Lean sweeps the camera against cover and returns to centre on release. Reload and exit are release-confirmed. Input is cleared on focus or surface loss, and portrait pauses the test. No Shattered interface assets are used.

@@ -20,6 +20,11 @@ fn touch_flow_ignores_other_fingers_and_canceled_releases() {
     assert!(ui.touch_down(1, Some((200, 200))));
     assert!(ui.touch_up(1, Some((200, 200))));
     assert_eq!(ui.screen(), Screen::Suit);
+    assert!(ui.touch_down(1, Some((225, 201))));
+    assert!(ui.touch_up(1, Some((225, 201))));
+    assert_eq!(ui.screen(), Screen::Drill);
+    assert!(ui.back());
+    assert_eq!(ui.screen(), Screen::Suit);
     assert!(ui.back());
     assert!(ui.touch_down(1, Some((30, 202))));
     assert!(ui.touch_up(1, Some((30, 202))));
