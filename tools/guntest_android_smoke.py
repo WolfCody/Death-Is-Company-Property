@@ -33,10 +33,13 @@ def screen(name):
     assert width > height, (width, height)
 
 
-def tap(local_x, local_y, viewport):
+def physical(local_x, local_y, viewport):
     left, top, scale = map(float, viewport)
-    x, y = round(left + local_x * scale), round(top + local_y * scale)
-    adb("shell", "input", "tap", str(x), str(y))
+    return str(round(left + local_x * scale)), str(round(top + local_y * scale))
+
+
+def tap(local_x, local_y, viewport):
+    adb("shell", "input", "tap", *physical(local_x, local_y, viewport))
 
 
 view_pat = LOG + r" viewport (-?[.0-9]+) (-?[.0-9]+) ([.0-9]+)"
@@ -53,11 +56,20 @@ tap(285, 150, terminal)
 settings, cursor = on_panel("Settings", cursor)
 screen("01-settings")
 tap(80, 65, settings)  # mute effects in this QA run
+tap(80, 125, settings)
+_, cursor = wait_log(LOG + " bodycam false", cursor)
 adb("shell", "input", "keyevent", "4")
 terminal, cursor = on_panel("Terminal", cursor)
 tap(105, 150, terminal)
 quick, cursor = on_panel("Drill", cursor)
+screen("02a-bodycam-off")
 tap(384, 199, quick)
+terminal, cursor = on_panel("Terminal", cursor)
+tap(285, 150, terminal)
+settings, cursor = on_panel("Settings", cursor)
+tap(80, 125, settings)
+_, cursor = wait_log(LOG + " bodycam true", cursor)
+adb("shell", "input", "keyevent", "4")
 terminal, cursor = on_panel("Terminal", cursor)
 tap(180, 203, terminal)
 briefing, cursor = on_panel("Briefing", cursor)
@@ -76,6 +88,8 @@ tap(374, 117, arena)
 _, cursor = wait_log(LOG + " ads true", cursor)
 time.sleep(0.5)
 screen("03-aim-and-light")
+adb("shell", "input", "swipe", *physical(300, 74, arena), *physical(347, 74, arena), "200")
+_, cursor = wait_log(LOG + " look", cursor)
 tap(240, 201, arena)
 _, cursor = wait_log(r"Company screenshot saved: Pictures/Company/[^\s]+", cursor)
 tap(125, 199, arena)

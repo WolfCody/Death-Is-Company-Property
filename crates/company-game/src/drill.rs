@@ -4,6 +4,7 @@ pub use crate::drill_squad::Agent as EnemyFrame;
 #[cfg(test)]
 use crate::drill_squad::SPAWNS;
 use crate::drill_squad::{NoiseStimulus, Squad};
+use wolf_engine::bodycam::{BodycamMotion, BodycamOptics};
 use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig};
 use wolf_engine::guntest_weapon::{WeaponFrame, WeaponInput, WeaponState, AK102_GAMEPLAY_PROFILE};
 use wolf_engine::{raycast, Arena, Cell, Operator, Vec2};
@@ -101,6 +102,7 @@ pub struct Drill {
     gait_distance: f32,
     traces: [Option<DrillTrace>; 4],
     mass: Body,
+    bodycam: BodycamMotion,
     held_weapon: DzekMotion,
     next_trace: usize,
 }
@@ -135,6 +137,7 @@ impl Default for Drill {
             gait_distance: 0.0,
             traces: [None; 4],
             mass: Body::default(),
+            bodycam: BodycamMotion::default(),
             held_weapon: {
                 let mut m = DzekMotion::default();
                 m.prime(0.0, 0.0);
@@ -186,6 +189,7 @@ impl Drill {
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let sprint = input.sprint && self.squad.patient.can_run();
         let pace = if sprint { 6.5 } else { 4.5 };
+        let was_airborne = self.jump_height > 0. || self.vertical_speed > 0.;
         if input.jump && self.squad.patient.can_run() && self.jump_height == 0. {
             self.vertical_speed = 4.7;
         }
@@ -210,6 +214,16 @@ impl Drill {
         let moved = self.player.position - old_position;
         let gait = self.mass.settle(delta, moved, right, dt);
         let speed = moved.length() / dt;
+        self.bodycam.tick(
+            dt,
+            speed,
+            dot(moved, right) / dt,
+            view_x,
+            self.jump_height == 0.,
+        );
+        if was_airborne && self.jump_height == 0. {
+            self.bodycam.impact(0.35);
+        }
         self.held_weapon.advance(self.yaw, self.pitch, dt, gait);
         // Use actual metres travelled, not stick motion against a wall.
         self.gait_distance += moved.length();
@@ -249,6 +263,7 @@ impl Drill {
         }
         let fired = self.weapon_frame.shot.is_some();
         if fired {
+            self.bodycam.impact(1.);
             self.visual_bolt_left = 0.050;
             self.audio.shot = true;
             self.held_weapon.shot();
@@ -312,12 +327,56 @@ impl Drill {
         }
     }
 
+    /// The lens position is visual-only. The simulation keeps its previous
+    /// aim/lean origin, and touch yaw/pitch use exactly the same values.
+    pub fn render_view(&self, bodycam: bool) -> DrillView {
+        if !bodycam {
+            return self.view();
+        }
+        let (_, reach) = self.eye();
+        let [donor_roll, lateral, lift] = self.bodycam.offsets(reach / LEAN_MAX);
+        let roll = -donor_roll;
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let (sin_roll, cos_roll) = roll.sin_cos();
+        // Company and Dungeon represent roll with opposite basis signs.
+        // Then translate along the already rolled visual right, as in Dungeon.
+        let right = Vec2::new(
+            cos_yaw * cos_roll - sin_pitch * sin_yaw * sin_roll,
+            -sin_yaw * cos_roll - sin_pitch * cos_yaw * sin_roll,
+        );
+        let start = self.player.position;
+        let steps = (lateral.abs() / 0.025).ceil() as usize;
+        let mut safe_lateral = 0.;
+        for i in 1..=steps {
+            let candidate = lateral * i as f32 / steps as f32;
+            if !disc_clear(&self.arena, start + right * candidate, EYE_RADIUS) {
+                break;
+            }
+            safe_lateral = candidate;
+        }
+        let pos = start + right * safe_lateral;
+        DrillView {
+            x: pos.x,
+            y: pos.y,
+            z: EYE + self.jump_height + lift + cos_pitch * sin_roll * safe_lateral,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            roll,
+        }
+    }
+
+    pub fn bodycam_optics(&self) -> BodycamOptics {
+        self.bodycam.optics(self.health())
+    }
+
     pub fn weapon_motion(&self) -> Offsets {
         self.held_weapon.offsets()
     }
 
     pub fn suspend_motion(&mut self) {
         self.mass = Body::default();
+        self.bodycam = BodycamMotion::default();
         self.held_weapon = DzekMotion::default();
         self.held_weapon.prime(self.yaw, self.pitch);
         self.lean = 0.0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CPU perspective renderer for the isolated GuNTest arena.
 //! Renders the original Dungeon map geometry through Company's own rasterizer.
+use wolf_engine::bodycam::BodycamOptics;
 use wolf_engine::guntest_map;
 #[path = "guntest_rig.rs"]
 mod guntest_rig;
@@ -119,8 +120,15 @@ impl SceneRenderer {
     }
 
     /// Post-process the complete 3D layer before composing the HUD.
-    pub fn bodycam(&mut self, pixels: &mut [Color], width: usize, height: usize, time: f32) {
-        guntest_light::bodycam(pixels, &mut self.post_scratch, width, height, time);
+    pub fn bodycam(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        time: f32,
+        optics: BodycamOptics,
+    ) {
+        guntest_light::bodycam(pixels, &mut self.post_scratch, width, height, time, optics);
     }
 
     fn render_with(
