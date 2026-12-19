@@ -22,3 +22,6 @@ label = "Death Is Company Property"
 min_sdk_version = 26
 target_sdk_version = 35
 build_targets = ["aarch64-linux-android"]
+
+[lints]
+workspace = true
