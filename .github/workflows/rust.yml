@@ -58,7 +58,7 @@ jobs:
           cargo apk build --package company-android --target aarch64-linux-android --release
           apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           test -x "$apksigner"
-          apks=(target/aarch64-linux-android/release/apk/*.apk)
+          apks=(target/release/apk/*.apk)
           test -f "${apks[0]}"
           "$apksigner" verify --print-certs "${apks[0]}"
           unzip -Z1 "${apks[0]}" | grep -Fx lib/arm64-v8a/libcompany_android.so
