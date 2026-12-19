@@ -945,6 +945,9 @@ pub fn station_overlay(
                 format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
                 AMBER,
             ),
+            None if missing.count_ones() as usize == ITEMS.len() => {
+                ("----", format!("BAG {} / TO DOCK", drill.cargo()), TEAL)
+            }
             None => ("----", format!("BAG {} / FIND AMBER", drill.cargo()), MUTED),
         }
     };

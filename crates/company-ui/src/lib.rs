@@ -415,33 +415,41 @@ impl Terminal {
                 c.button(NEXT, "SUIT CHECK   >", true, self.is_pressed(Button::Next));
             }
             Screen::Suit => {
-                c.text(16, 42, "NOON  /  CONTRACT 001", 1, TEAL);
+                c.text(16, 37, "NOON  /  CONTRACT 001", 1, TEAL);
                 if let Some(r) = &self.receipt {
                     let title = if r.lost {
                         "LOST GEAR +450  /  BODY 0".to_string()
                     } else {
                         format!("SOLD {}   DEBT PAID {}", r.gross, r.paid)
                     };
-                    c.text(16, 61, &title, 1, if r.lost { RED } else { TEAL });
+                    c.text(16, 54, &title, 1, if r.lost { RED } else { TEAL });
                 } else {
-                    c.text(16, 61, "AMBER = CARGO    TEAL = DOCK", 1, AMBER);
+                    c.text(16, 54, "AMBER = CARGO    TEAL = DOCK", 1, AMBER);
                 }
                 c.text(
                     16,
-                    82,
+                    71,
                     &format!(
                         "HP {}%   BAG {}   SOUP {}",
-                        data.health, data.salvage, data.soup_cost
+                        data.health.min(100),
+                        data.salvage,
+                        data.soup_cost
                     ),
                     1,
                     WHITE,
                 );
                 c.text(
                     16,
-                    102,
+                    88,
                     &format!("CASH {}    DEBT {}", self.cash, data.debt),
                     1,
                     AMBER,
+                );
+                let hp = data.health.min(100);
+                c.fill(rect(16, 105, 328, 6), EDGE);
+                c.fill(
+                    rect(16, 105, 328 * usize::from(hp) / 100, 6),
+                    if hp <= 30 { RED } else { TEAL },
                 );
                 c.text(16, 134, "TAKE AT CARGO", 1, WHITE);
                 c.text(16, 151, "DOCK AT START", 1, TEAL);
