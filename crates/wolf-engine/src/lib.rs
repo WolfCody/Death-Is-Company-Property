@@ -1,6 +1,7 @@
 //! Wolf Engine: deterministic, platform-independent FPS simulation primitives.
 #![forbid(unsafe_code)]
 pub mod ai;
+pub mod operator_models;
 pub mod arena;
 pub mod combat;
 pub mod injury;
