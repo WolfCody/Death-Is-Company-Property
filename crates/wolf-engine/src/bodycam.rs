@@ -42,12 +42,21 @@ impl BodycamMotion {
     }
 
     pub fn optics(self, hp: u8) -> BodycamOptics {
-        BodycamOptics {
-            lens: (0.40 + self.strength * 0.035 + self.impact * 0.07).clamp(0., 0.48),
-            chroma: ((0.028 + self.impact * 0.12) * 0.30).clamp(0., 0.055),
-            vignette: ((0.40 + self.impact * 0.12) * 1.4).clamp(0., 0.60),
-            grain: ((0.045 + self.strength * 0.014 + self.impact * 0.065) * 0.85).clamp(0., 0.12),
-            scanlines: ((0.035 + self.impact * 0.025) * 0.60).clamp(0., 0.08),
+        BodycamOptics::from_motion(self.strength, self.impact, hp)
+    }
+}
+
+impl BodycamOptics {
+    /// Shared optics for the renderer and clean capture, from presentation motion.
+    pub fn from_motion(strength: f32, impact: f32, hp: u8) -> Self {
+        let strength = strength.clamp(0., 1.);
+        let impact = impact.clamp(0., 1.);
+        Self {
+            lens: (0.40 + strength * 0.035 + impact * 0.07).clamp(0., 0.48),
+            chroma: ((0.028 + impact * 0.12) * 0.30).clamp(0., 0.055),
+            vignette: ((0.40 + impact * 0.12) * 1.4).clamp(0., 0.60),
+            grain: ((0.045 + strength * 0.014 + impact * 0.065) * 0.85).clamp(0., 0.12),
+            scanlines: ((0.035 + impact * 0.025) * 0.60).clamp(0., 0.08),
             critical: if hp > 0 {
                 ((35. - f32::from(hp)) / 27.).clamp(0., 1.)
             } else {

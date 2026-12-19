@@ -309,3 +309,62 @@ fn append_dzek_arms(
     }
     Ok(())
 }
+
+/// Rigid translations of the three animated groups. The GPU reuses the
+/// original mesh during ADS, fire and reload. Keep CPU vertex order intact.
+pub fn part_offsets(reload: f32, bolt: f32) -> [[f32; 3]; 3] {
+    let origin = [0.; 3];
+    let t = reload.clamp(0., 1.);
+    [
+        authored::magazine(origin, t),
+        authored::hand(origin, t),
+        animate_firing_bolt(animate_charging_handle(origin, t), bolt),
+    ]
+}
+
+/// The GuNTest field operator is distinct from the atlas-clad Dzek preview.
+/// Fit the sleeve before posing, so the magazine hand follows the same path.
+/// See Dungeon's black_wolf_dzek::outfit, unskinned Wolf branch.
+pub fn field_mesh() -> Result<&'static ViewmodelMesh, ViewmodelError> {
+    static FIELD: OnceLock<Result<ViewmodelMesh, ViewmodelError>> = OnceLock::new();
+    FIELD
+        .get_or_init(|| {
+            let mut model = authored::build()?;
+            let coat = crate::operator_models::Species::Wolf.coat();
+            for t in &mut model.triangles {
+                let anchor = match t.part {
+                    MeshPart::GripPaw => model.grip_anchors[0],
+                    MeshPart::SupportPaw => model.grip_anchors[1],
+                    _ => continue,
+                };
+                let mut length = 0.;
+                for p in &mut t.points {
+                    let offset: [f32; 3] = std::array::from_fn(|i| p[i] - anchor[i]);
+                    let d = offset.iter().map(|x| x * x).sum::<f32>().sqrt();
+                    length += d / 3.;
+                    let side = (offset[1] - offset[0]) * 0.5;
+                    let scale = 0.025 * ((d - 0.18) / 0.16).clamp(0., 1.);
+                    p[0] -= side * scale;
+                    p[1] += side * scale;
+                }
+                let band = 0.28;
+                let ink = if length < band * 0.56 {
+                    coat.fur
+                } else if length < band * 0.84 {
+                    coat.plate
+                } else if length < band {
+                    coat.cloth
+                } else if length < band * 1.32 {
+                    coat.trim
+                } else {
+                    coat.plate
+                };
+                t.base_color =
+                    [16, 8, 0].map(|shift| ((ink >> shift) & 255) as f32 * (1. / 3.2) / 255.);
+                t.uv = None;
+            }
+            Ok(model)
+        })
+        .as_ref()
+        .map_err(|e| *e)
+}

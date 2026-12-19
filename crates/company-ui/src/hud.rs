@@ -204,6 +204,10 @@ impl Controls {
     }
 
     pub fn up(&mut self, id: i32, point: [f32; 2]) {
+        // Android can coalesce moves; include the release sample once.
+        if self.fingers.iter().flatten().any(|t| t.id == id && t.role == Role::Look) {
+            self.moved(id, point);
+        }
         if self.med_open {
             if self.med_touch.is_some_and(|(finger, _)| finger == id) {
                 let (_, start) = self.med_touch.take().unwrap_or((id, point));
@@ -327,6 +331,11 @@ impl Controls {
     }
 
     pub fn take_input(&mut self) -> Input {
+        self.take_step(1)
+    }
+    /// Distribute physical drag over outstanding 120 Hz ticks, retaining
+    /// the exact remainder. Tap edges are still consumed once per batch.
+    pub fn take_step(&mut self, remaining: u32) -> Input {
         let treatment = std::mem::take(&mut self.treatment);
         if self.med_open {
             return Input {
@@ -336,7 +345,9 @@ impl Controls {
             };
         }
         let [strafe, y] = self.stick();
-        let [look_x, look_y] = std::mem::take(&mut self.look);
+        let [look_x, look_y] = self.look.map(|v| v / remaining.max(1) as f32);
+        self.look[0] -= look_x;
+        self.look[1] -= look_y;
         let fire = std::mem::take(&mut self.shot) || self.held(Role::Fire);
         Input {
             forward: -y,

@@ -49,6 +49,20 @@ def tap(local_x, local_y, viewport):
     adb("shell", "input", "tap", *physical(local_x, local_y, viewport))
 
 
+def check_turn(viewport, cursor):
+    left, top, scale = map(float, viewport)
+    x, y = round(left + 260 * scale), round(top + 95 * scale)
+    dx = round(66 * scale)
+    adb("shell", "input", "swipe", str(x), str(y), str(x + dx), str(y), "500")
+    # The quick drill starts at yaw 0, sensitivity 100%, with ADS off.
+    # A physical drag must reach the same angle even on a slow emulator.
+    for _ in range(50):
+        angle, cursor = wait_log(LOG + r" yaw ([0-9.]+)", cursor)
+        if abs(float(angle) - dx * 0.004) < 0.006:
+            return cursor
+    raise AssertionError(f"turn {angle}, expected {dx * 0.004}")
+
+
 view_pat = LOG + r" viewport (-?[.0-9]+) (-?[.0-9]+) ([.0-9]+)"
 
 
@@ -57,18 +71,20 @@ def on_panel(panel, start=0):
 
 
 wait_log("Company: OpenGL ES 3 active")
-terminal, cursor = on_panel("Terminal")
+on_panel("Terminal")
 screen("01-terminal")
+terminal, cursor = on_panel("Terminal")
 tap(285, 150, terminal)
 settings, cursor = on_panel("Settings", cursor)
 screen("01-settings")
 tap(80, 65, settings)  # mute effects in this QA run
 tap(80, 125, settings)
 _, cursor = wait_log(LOG + " bodycam false", cursor)
-adb("shell", "input", "keyevent", "4")
+tap(60, 202, settings)
 terminal, cursor = on_panel("Terminal", cursor)
 tap(105, 150, terminal)
 quick, cursor = on_panel("Drill", cursor)
+cursor = check_turn(quick, cursor)
 screen("02a-bodycam-off")
 tap(384, 199, quick)
 terminal, cursor = on_panel("Terminal", cursor)
@@ -76,7 +92,7 @@ tap(285, 150, terminal)
 settings, cursor = on_panel("Settings", cursor)
 tap(80, 125, settings)
 _, cursor = wait_log(LOG + " bodycam true", cursor)
-adb("shell", "input", "keyevent", "4")
+tap(60, 202, settings)
 terminal, cursor = on_panel("Terminal", cursor)
 tap(180, 203, terminal)
 briefing, cursor = on_panel("Briefing", cursor)
@@ -87,18 +103,18 @@ arena, cursor = on_panel("Drill", cursor)
 screen("02-guntest")
 tap(436, 31, arena)
 _, cursor = wait_log(LOG + " shot", cursor)
-tap(387, 22, arena)
-_, cursor = wait_log(LOG + " reload", cursor)
 tap(446, 84, arena)
 _, cursor = wait_log(LOG + " light true", cursor)
 tap(374, 117, arena)
-_, cursor = wait_log(LOG + " ads true", cursor)
-time.sleep(0.5)
+_, cursor = wait_log(LOG + " shouldered", cursor)
+time.sleep(0.3)
 screen("03-aim-and-light")
 adb("shell", "input", "swipe", *physical(300, 74, arena), *physical(347, 74, arena), "200")
 _, cursor = wait_log(LOG + " look", cursor)
 tap(240, 201, arena)
 _, cursor = wait_log(r"Company screenshot saved: Pictures/Company/[^\s]+", cursor)
+tap(387, 22, arena)
+_, cursor = wait_log(LOG + " reload", cursor)
 tap(125, 199, arena)
 _, cursor = wait_log(LOG + " med true", cursor)
 screen("04-triage")
