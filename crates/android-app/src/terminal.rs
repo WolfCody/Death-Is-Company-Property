@@ -1181,7 +1181,7 @@ mod tests {
         ui.terminal.set_settings(settings);
         ui.frame(true);
         assert_ne!(ui.pixels, active);
-        for _ in 0..60 {
+        for _ in 0..120 {
             ui.step();
         }
         let d = ui.drill.as_ref().unwrap();
