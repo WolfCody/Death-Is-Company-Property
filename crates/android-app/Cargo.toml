@@ -19,6 +19,7 @@ android_logger = "0.14"
 [package.metadata.android]
 package = "com.wolfcody.deathiscompanyproperty"
 label = "Death Is Company Property"
+android_version = 35
 min_sdk_version = 26
 target_sdk_version = 35
 build_targets = ["aarch64-linux-android"]
