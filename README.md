@@ -6,6 +6,10 @@ A Rust-first tactical scavenging FPS / space horror game powered by Wolf Engine.
 
 > Your soul belongs to the corporation. Death is a payroll event. Lost equipment becomes debt.
 
+[Замысел игры и мир «Полставки»](docs/CONCEPT_RU.md) · [План первой смены](docs/SHIFT_001_RU.md)
+
+**OPEN CONTRACT → РАДИО / INCOMING CALL** opens a replayable text prologue in Russian or English. The call is optional and does not change campaign state.
+
 ## Current prototype foundation
 - Standalone Rust workspace; no Dungeon campaign or legacy Java HUD.
 - Wolf Engine simulation: arena grid, line-of-sight, operator state, weapon magazine/reload and body-part trauma.

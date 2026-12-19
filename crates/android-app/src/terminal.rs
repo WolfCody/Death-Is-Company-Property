@@ -1320,6 +1320,30 @@ mod tests {
     }
 
     #[test]
+    fn ship_radio_leaves_the_live_contract_and_lab_alone() {
+        let mut ui = AppUi::new();
+        let contract = ui.readout;
+        tap(&mut ui, 180., 203.);
+        for y in [170., 210.] {
+            tap(&mut ui, 150., 152.);
+            tap(&mut ui, 150., y);
+            tap(&mut ui, 150., 170.);
+            tap(&mut ui, 150., y);
+            ui.frame(true);
+            assert!(matches!(ui.terminal.screen(), Screen::Radio(_)));
+            assert!(ui.drill.is_none());
+            tap(&mut ui, 150., 170.);
+            assert_eq!(ui.terminal.screen(), Screen::Briefing);
+            assert_eq!(ui.readout, contract);
+        }
+        tap(&mut ui, 230., 203.);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
+        tap(&mut ui, 230., 203.);
+        assert!(ui.is_live_drill());
+        assert_eq!(ui.readout, contract);
+    }
+
+    #[test]
     fn one_tap_drill_from_home_and_settings_apply_without_losing_contract() {
         let mut ui = AppUi::new();
         let original = ui.readout;
