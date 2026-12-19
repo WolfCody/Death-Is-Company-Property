@@ -20,8 +20,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
-#[cfg(target_os = "android")]
-const FRAME: Duration = Duration::from_nanos(33_333_333);
 
 struct AppUi {
     terminal: Terminal,
@@ -195,13 +193,14 @@ impl AppUi {
             return DrillAudio::default();
         }
         let input = self.controls.take_input();
+        let sensitivity = self.terminal.settings().look.multiplier();
         if let Some(drill) = &mut self.drill {
             drill.step(
                 DrillInput {
                     forward: input.forward,
                     strafe: input.strafe,
-                    look_x: input.look_x,
-                    look_y: input.look_y,
+                    look_x: input.look_x * sensitivity,
+                    look_y: input.look_y * sensitivity,
                     lean: input.lean,
                     fire: input.fire,
                     reload: input.reload,
@@ -280,8 +279,10 @@ impl AppUi {
                 sight: drill.sight(),
             },
         );
-        self.scene
-            .bodycam(&mut self.pixels, width, height, drill.elapsed());
+        if self.terminal.settings().bodycam {
+            self.scene
+                .bodycam(&mut self.pixels, width, height, drill.elapsed());
+        }
     }
 
     #[cfg(any(target_os = "android", test))]
@@ -378,6 +379,10 @@ impl AppUi {
 pub fn run(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_tag("CompanyProperty"));
     let mut ui = AppUi::new();
+    let preferences_dir = app.internal_data_path();
+    if let Some(dir) = &preferences_dir {
+        ui.terminal.set_settings(crate::preferences::load(dir));
+    }
     let mut audio: Option<Mixer> = None;
     let mut audio_failed = false;
     let mut photo_job: Option<std::sync::mpsc::Receiver<Result<String, String>>> = None;
@@ -465,7 +470,20 @@ pub fn run(app: AndroidApp) {
                 let landscape = window.as_ref().is_some_and(|w| w.width() > w.height());
                 #[cfg(feature = "device-smoke")]
                 let before = ui.controls.presentation_flags();
+                let before_settings = ui.terminal.settings();
                 let status = ui.route(event, view, landscape);
+                let settings = ui.terminal.settings();
+                if settings != before_settings {
+                    if let Some(dir) = &preferences_dir {
+                        if let Err(error) = crate::preferences::store(dir, settings) {
+                            log::warn!("Company could not save preferences: {error}");
+                        }
+                    }
+                    if !settings.sfx {
+                        audio = None;
+                        audio_failed = false;
+                    }
+                }
                 #[cfg(feature = "device-smoke")]
                 {
                     let after = ui.controls.presentation_flags();
@@ -550,7 +568,7 @@ pub fn run(app: AndroidApp) {
                         log::warn!("COMPANY_SMOKE reload");
                     }
                 }
-                if !events.is_empty() && !audio_failed {
+                if ui.terminal.settings().sfx && !events.is_empty() && !audio_failed {
                     if audio.is_none() {
                         match Mixer::new() {
                             Ok(mixer) => audio = Some(mixer),
@@ -583,7 +601,8 @@ pub fn run(app: AndroidApp) {
                 paint(&app, w, &mut ui);
             }
             redraw = false;
-            next_frame = now + FRAME;
+            next_frame =
+                now + Duration::from_secs_f64(1. / f64::from(ui.terminal.settings().fps.as_hz()));
         }
     }
 }
@@ -922,6 +941,66 @@ mod tests {
         assert!(still.iter().any(|p| p[0] > 65));
         assert_eq!(ui.drill.as_ref().unwrap().elapsed(), elapsed);
         assert_eq!(ui.pixels, hud);
+    }
+
+    #[test]
+    fn one_tap_drill_from_home_and_settings_apply_without_losing_contract() {
+        let mut ui = AppUi::new();
+        let original = ui.readout;
+        tap(&mut ui, 285., 150.);
+        assert_eq!(ui.terminal.screen(), Screen::Settings);
+        for y in [65., 95., 125., 155.] {
+            tap(&mut ui, 80., y);
+        }
+        let ui_settings = ui.terminal.settings();
+        assert!(!ui_settings.sfx && !ui_settings.bodycam);
+        assert!(ui_settings.look.multiplier() > 1.);
+        assert_eq!(ui_settings.fps.as_hz(), 60);
+        ui.back();
+        tap(&mut ui, 105., 150.);
+        assert!(ui.is_live_drill());
+        ui.frame(true);
+        let no_bodycam = ui.pixels.clone();
+        ui.terminal.set_settings(company_ui::Settings::default());
+        ui.frame(true);
+        assert!(
+            ui.pixels != no_bodycam,
+            "bodycam toggle actually changes the displayed frame"
+        );
+        tap(&mut ui, 384., 199.);
+        assert_eq!(ui.terminal.screen(), Screen::Terminal);
+        assert_eq!(ui.readout, original);
+        assert!(ui.drill.is_none());
+    }
+
+    #[test]
+    fn two_lean_pads_hold_correct_sides_and_recenter_while_walking() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        let origin = ui.drill.as_ref().unwrap().view();
+        edge(&mut ui, 1, [105., 32.], true);
+        for _ in 0..30 {
+            ui.step();
+        }
+        let left = ui.drill.as_ref().unwrap().view();
+        assert!(left.x < origin.x && left.roll < -0.1);
+        edge(&mut ui, 1, [105., 32.], false);
+        edge(&mut ui, 2, [145., 32.], true);
+        edge(&mut ui, 3, [61., 162.], true);
+        move_touch(&mut ui, 3, [61., 140.]);
+        for _ in 0..40 {
+            ui.step();
+        }
+        let right = ui.drill.as_ref().unwrap().view();
+        assert!(right.x > origin.x && right.y > origin.y && right.roll > 0.09);
+        edge(&mut ui, 2, [145., 32.], false);
+        edge(&mut ui, 3, [61., 140.], false);
+        for _ in 0..52 {
+            ui.step();
+        }
+        let settled = ui.drill.as_ref().unwrap().view();
+        assert!((settled.x - origin.x).abs() < 1e-5 && settled.roll.abs() < 0.002);
+        assert_eq!(settled.yaw, origin.yaw, "lean must not turn the aim");
     }
 
     #[test]

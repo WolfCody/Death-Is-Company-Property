@@ -47,6 +47,16 @@ def on_panel(panel, start=0):
 
 terminal, cursor = on_panel("Terminal")
 screen("01-terminal")
+tap(285, 150, terminal)
+settings, cursor = on_panel("Settings", cursor)
+screen("01-settings")
+tap(80, 65, settings)  # mute effects in this QA run
+adb("shell", "input", "keyevent", "4")
+terminal, cursor = on_panel("Terminal", cursor)
+tap(105, 150, terminal)
+quick, cursor = on_panel("Drill", cursor)
+tap(384, 199, quick)
+terminal, cursor = on_panel("Terminal", cursor)
 tap(180, 203, terminal)
 briefing, cursor = on_panel("Briefing", cursor)
 tap(236, 203, briefing)

@@ -10,7 +10,7 @@ const LEFT: Rect = super::rect(87, 14, 36, 38);
 const RIGHT: Rect = super::rect(126, 14, 36, 38);
 const EXIT: Rect = super::rect(359, 187, 50, 25);
 const FIRE: Rect = super::rect(415, 8, 54, 54);
-const ADS: Rect = super::rect(350, 105, 49, 25);
+const ADS: Rect = super::rect(347, 101, 65, 35);
 const LIGHT: Rect = super::rect(423, 70, 49, 27);
 const PHOTO: Rect = super::rect(216, 189, 48, 25);
 const RELOAD: Rect = super::rect(365, 6, 46, 29);
@@ -400,11 +400,11 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
         hud.fill(super::rect(185, 42, width, 2), AMBER);
     }
     for (r, role, label, accent) in [
-        (LEFT, Role::Left, "< L", TEAL),
-        (RIGHT, Role::Right, "R >", TEAL),
+        (LEFT, Role::Left, "<", TEAL),
+        (RIGHT, Role::Right, ">", TEAL),
         (FIRE, Role::Fire, "FIRE", AMBER),
         (RELOAD, Role::Reload, "LOAD", WHITE),
-        (ADS, Role::Ads, "ADS", TEAL),
+        (ADS, Role::Ads, "AIM", TEAL),
         (LIGHT, Role::Light, "LIGHT", AMBER),
         (EXIT, Role::Exit, "MENU", MUTED),
         (MODEL, Role::Model, "DZEK", TEAL),
@@ -437,6 +437,36 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
                 accent,
                 if down { 240 } else { 105 },
             );
+        }
+        if matches!(role, Role::Left | Role::Right) {
+            hud.text(
+                r.x + r.w / 2 - 4,
+                r.y + 8,
+                label,
+                if down { plate } else { accent },
+            );
+            hud.text(
+                r.x + (r.w - 32) / 2,
+                r.y + 22,
+                "LEAN",
+                if down { plate } else { accent },
+            );
+            continue;
+        }
+        if role == Role::Ads {
+            let [cx, cy] = [(r.x + 12) as f32, (r.y + r.h / 2) as f32];
+            hud.ring([cx, cy], 6., 1.2, if down { plate } else { accent }, 255);
+            hud.fill(
+                super::rect(cx as usize - 1, cy as usize - 1, 2, 2),
+                if down { plate } else { accent },
+            );
+            hud.text(
+                r.x + 24,
+                r.y + (r.h - 8) / 2,
+                "AIM",
+                if down { plate } else { accent },
+            );
+            continue;
         }
         hud.text(
             r.x + (r.w - label.len() * 8) / 2,

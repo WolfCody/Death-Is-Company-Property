@@ -308,8 +308,8 @@ impl<'a> Raster<'a> {
             height,
             focal: height as f32 * 0.688_190_94,
             origin: [camera.x, camera.y, camera.z],
-            right: std::array::from_fn(|i| r[i] * cr + u[i] * sr),
-            up: std::array::from_fn(|i| u[i] * cr - r[i] * sr),
+            right: std::array::from_fn(|i| r[i] * cr - u[i] * sr),
+            up: std::array::from_fn(|i| u[i] * cr + r[i] * sr),
             forward: [cp * sy, cp * cy, sp],
         }
     }

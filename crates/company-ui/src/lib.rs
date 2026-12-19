@@ -26,8 +26,85 @@ pub enum Screen {
     #[default]
     Terminal,
     Briefing,
+    Settings,
     Suit,
     Drill,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LookSensitivity {
+    Low,
+    #[default]
+    Default,
+    High,
+}
+
+impl LookSensitivity {
+    pub const fn multiplier(self) -> f32 {
+        match self {
+            Self::Low => 0.72,
+            Self::Default => 1.0,
+            Self::High => 1.35,
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::Low => Self::Default,
+            Self::Default => Self::High,
+            Self::High => Self::Low,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Low => "LOW",
+            Self::Default => "DEFAULT",
+            Self::High => "HIGH",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FrameRate {
+    #[default]
+    Fps30,
+    Fps60,
+}
+
+impl FrameRate {
+    pub const fn as_hz(self) -> u32 {
+        match self {
+            Self::Fps30 => 30,
+            Self::Fps60 => 60,
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::Fps30 => Self::Fps60,
+            Self::Fps60 => Self::Fps30,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub sfx: bool,
+    pub look: LookSensitivity,
+    pub bodycam: bool,
+    pub fps: FrameRate,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sfx: true,
+            look: LookSensitivity::Default,
+            bodycam: true,
+            fps: FrameRate::Fps30,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +131,12 @@ const BACK: Rect = rect(16, 181, 104, 44);
 const NEXT: Rect = rect(128, 181, 216, 44);
 const DRILL: Rect = rect(135, 181, 209, 44);
 const OPEN: Rect = rect(16, 181, 328, 44);
+const DIRECT_DRILL: Rect = rect(16, 131, 204, 42);
+const SETTINGS: Rect = rect(228, 131, 116, 42);
+const OPTION_SFX: Rect = rect(16, 52, 328, 27);
+const OPTION_LOOK: Rect = rect(16, 82, 328, 27);
+const OPTION_BODYCAM: Rect = rect(16, 112, 328, 27);
+const OPTION_FPS: Rect = rect(16, 142, 328, 27);
 
 /// Uniform fit into the safe content area. Input uses the same fit as painting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,11 +186,18 @@ enum Button {
     Back,
     Next,
     Drill,
+    Settings,
+    Sfx,
+    Look,
+    Bodycam,
+    Fps,
 }
 
 #[derive(Default)]
 pub struct Terminal {
     screen: Screen,
+    drill_return: Screen,
+    settings: Settings,
     pressed: Option<(i32, Button)>,
 }
 
@@ -116,13 +206,29 @@ impl Terminal {
         self.screen
     }
 
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
     fn hit(&self, p: Option<(usize, usize)>) -> Option<Button> {
         let (x, y) = p?;
         let in_rect = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         match self.screen {
+            Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Drill),
+            Screen::Terminal if in_rect(SETTINGS) => Some(Button::Settings),
+            Screen::Settings if in_rect(OPTION_SFX) => Some(Button::Sfx),
+            Screen::Settings if in_rect(OPTION_LOOK) => Some(Button::Look),
+            Screen::Settings if in_rect(OPTION_BODYCAM) => Some(Button::Bodycam),
+            Screen::Settings if in_rect(OPTION_FPS) => Some(Button::Fps),
             Screen::Terminal if in_rect(OPEN) => Some(Button::Next),
             Screen::Briefing if in_rect(NEXT) => Some(Button::Next),
-            Screen::Briefing | Screen::Suit if in_rect(BACK) => Some(Button::Back),
+            Screen::Briefing | Screen::Suit | Screen::Settings if in_rect(BACK) => {
+                Some(Button::Back)
+            }
             Screen::Suit if in_rect(DRILL) => Some(Button::Drill),
             _ => None,
         }
@@ -149,12 +255,20 @@ impl Terminal {
                 Button::Back => {
                     self.back();
                 }
-                Button::Drill => self.screen = Screen::Drill,
+                Button::Drill => {
+                    self.drill_return = self.screen;
+                    self.screen = Screen::Drill;
+                }
+                Button::Settings => self.screen = Screen::Settings,
+                Button::Sfx => self.settings.sfx = !self.settings.sfx,
+                Button::Look => self.settings.look = self.settings.look.next(),
+                Button::Bodycam => self.settings.bodycam = !self.settings.bodycam,
+                Button::Fps => self.settings.fps = self.settings.fps.next(),
                 Button::Next => {
                     self.screen = match self.screen {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
-                        Screen::Suit | Screen::Drill => self.screen,
+                        Screen::Suit | Screen::Drill | Screen::Settings => self.screen,
                     };
                 }
             }
@@ -170,9 +284,9 @@ impl Terminal {
         let changed = self.screen != Screen::Terminal || self.pressed.is_some();
         self.cancel();
         self.screen = match self.screen {
-            Screen::Terminal | Screen::Briefing => Screen::Terminal,
+            Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
             Screen::Suit => Screen::Briefing,
-            Screen::Drill => Screen::Suit,
+            Screen::Drill => self.drill_return,
         };
         changed
     }
@@ -199,15 +313,57 @@ impl Terminal {
                 c.text(16, 64, "DEATH IS", 2, WHITE);
                 c.text(16, 84, "COMPANY", 2, WHITE);
                 c.text(16, 104, "PROPERTY", 2, AMBER);
-                c.text(16, 135, "DEATH IS A PAYROLL EVENT.", 1, MUTED);
-                c.text(16, 150, "SOUP COSTS MORE THAN YOU.", 1, MUTED);
                 c.stamp();
+                c.button(
+                    DIRECT_DRILL,
+                    "GUNTEST  /  LAB",
+                    true,
+                    self.is_pressed(Button::Drill),
+                );
+                c.button(
+                    SETTINGS,
+                    "SETTINGS  >",
+                    false,
+                    self.is_pressed(Button::Settings),
+                );
                 c.button(
                     OPEN,
                     "OPEN CONTRACT   >",
                     true,
                     self.is_pressed(Button::Next),
                 );
+            }
+            Screen::Settings => {
+                c.text(16, 38, "CREW PREFERENCES  //  TAP TO CHANGE", 1, TEAL);
+                let fps = if self.settings.fps == FrameRate::Fps60 {
+                    "60 FPS"
+                } else {
+                    "30 FPS"
+                };
+                for (r, key, label, button) in [
+                    (
+                        OPTION_SFX,
+                        "SOUND EFFECTS",
+                        on_off(self.settings.sfx),
+                        Button::Sfx,
+                    ),
+                    (
+                        OPTION_LOOK,
+                        "LOOK SENSITIVITY",
+                        self.settings.look.label(),
+                        Button::Look,
+                    ),
+                    (
+                        OPTION_BODYCAM,
+                        "BODYCAM EFFECTS",
+                        on_off(self.settings.bodycam),
+                        Button::Bodycam,
+                    ),
+                    (OPTION_FPS, "FRAME RATE", fps, Button::Fps),
+                ] {
+                    c.option(r, key, label, self.is_pressed(button));
+                }
+                c.button(BACK, "< BACK", false, self.is_pressed(Button::Back));
             }
             Screen::Briefing => {
                 c.text(16, 44, "CONTRACT 001   /   SALVAGE", 1, TEAL);
@@ -244,6 +400,14 @@ impl Terminal {
 
     fn is_pressed(&self, button: Button) -> bool {
         self.pressed.is_some_and(|(_, p)| p == button)
+    }
+}
+
+const fn on_off(enabled: bool) -> &'static str {
+    if enabled {
+        "ON"
+    } else {
+        "OFF"
     }
 }
 
@@ -315,6 +479,14 @@ impl Canvas<'_> {
         );
     }
 
+    fn option(&mut self, r: Rect, title: &str, value: &str, pressed: bool) {
+        self.fill(r, if pressed { DARK_AMBER } else { PANEL });
+        self.outline(r, if pressed { AMBER } else { EDGE });
+        self.text(r.x + 12, r.y + 10, title, 1, WHITE);
+        self.text(r.x + r.w - value.len() * 8 - 28, r.y + 10, value, 1, TEAL);
+        self.text(r.x + r.w - 17, r.y + 10, ">", 1, AMBER);
+    }
+
     // Small diegetic ownership stamp; no art dependency.
     fn stamp(&mut self) {
         let r = rect(254, 54, 90, 70);
@@ -340,5 +512,59 @@ impl Canvas<'_> {
         ] {
             self.fill(rect(x, 99, w, 13), MUTED);
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    fn tap(t: &mut Terminal, x: usize, y: usize) {
+        assert!(t.touch_down(1, Some((x, y))));
+        assert!(t.touch_up(1, Some((x, y))));
+    }
+
+    #[test]
+    fn shortcut_returns_to_home_but_contract_drill_returns_to_suit() {
+        let mut t = Terminal::default();
+        tap(&mut t, 70, 151);
+        assert_eq!(t.screen(), Screen::Drill);
+        assert!(t.back());
+        assert_eq!(t.screen(), Screen::Terminal);
+        tap(&mut t, 60, 204);
+        tap(&mut t, 216, 204);
+        assert_eq!(t.screen(), Screen::Suit);
+        tap(&mut t, 216, 204);
+        assert!(t.back());
+        assert_eq!(t.screen(), Screen::Suit);
+    }
+
+    #[test]
+    fn settings_are_typed_and_commit_only_on_matching_release() {
+        let mut t = Terminal::default();
+        assert_eq!(t.settings().fps.as_hz(), 30);
+        tap(&mut t, 286, 151);
+        assert_eq!(t.screen(), Screen::Settings);
+        let p = Some((50, 62));
+        assert!(t.touch_down(1, p));
+        assert!(!t.touch_up(2, p));
+        assert!(t.touch_up(1, Some((50, 92))));
+        assert!(t.settings().sfx);
+        tap(&mut t, 50, 62);
+        tap(&mut t, 50, 92);
+        tap(&mut t, 50, 122);
+        tap(&mut t, 50, 152);
+        let custom = Settings {
+            sfx: false,
+            look: LookSensitivity::High,
+            bodycam: false,
+            fps: FrameRate::Fps60,
+        };
+        assert_eq!(t.settings(), custom);
+        tap(&mut t, 50, 205);
+        assert_eq!(t.screen(), Screen::Terminal);
+        assert_eq!(t.settings(), custom);
+        t.set_settings(Settings::default());
+        assert_eq!(t.settings(), Settings::default());
     }
 }
