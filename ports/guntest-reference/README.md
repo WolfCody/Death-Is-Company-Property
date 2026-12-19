@@ -32,6 +32,16 @@ Source license: GPL-3.0-or-later. Original project: https://github.com/WolfCody/
 
 The map file matches Dungeon `main0` at `7402c2765ee36a6e818036cf6988bef1a57642b3`
 (blob `1855b1707e6686a05f1670f7bad3673068391205`). Keep the snapshot verbatim.
-Company draws its original trim, mural, pipes, twin lights, doors and floor scatter
-through its own renderer. Dungeon's GLES materials and bodycam post-processing
-are not included. This only selects the map for GuNTest / LAB.
+Company draws its original trim, mural, pipes, twin lights, doors and floor scatter.
+The GuNTest GLSL lighting/material logic and bodycam pass from the donor
+`FpsGpuRenderer.java` are translated into native Rust in `guntest_light.rs`.
+The 72° vertical FOV, original ADS lens height and approach/exit rates, and
+GuNTest damage vignette use the donor settings. The HUD layout follows the
+original test scene using Company's own typeface, wording and artwork.
+The PHOTO button writes a 1280×576 clean PNG to Pictures/Company on Android 29+
+when MediaStore is available. The device smoke workflow builds the same
+NativeActivity for x86_64, in addition to the normal ARM64 APK job.
+
+Company still uses its CPU rasterizer, a 480×216 live buffer and a 30 FPS
+presentation cap. Lighting is adapted to that renderer, not a pixel-exact GLES
+reproduction or a claim of donor FPS on a phone. This only modifies GuNTest / LAB.

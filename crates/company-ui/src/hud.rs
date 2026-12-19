@@ -6,16 +6,19 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 216;
-const LEFT: Rect = super::rect(13, 11, 48, 42);
-const RIGHT: Rect = super::rect(67, 11, 48, 42);
-const EXIT: Rect = super::rect(241, 11, 60, 39);
-const FIRE: Rect = super::rect(411, 11, 56, 56);
-const RELOAD: Rect = super::rect(411, 165, 56, 39);
+const LEFT: Rect = super::rect(87, 14, 36, 38);
+const RIGHT: Rect = super::rect(126, 14, 36, 38);
+const EXIT: Rect = super::rect(359, 187, 50, 25);
+const FIRE: Rect = super::rect(415, 8, 54, 54);
+const ADS: Rect = super::rect(350, 105, 49, 25);
+const LIGHT: Rect = super::rect(423, 70, 49, 27);
+const PHOTO: Rect = super::rect(216, 189, 48, 25);
+const RELOAD: Rect = super::rect(365, 6, 46, 29);
 const INSPECT_BACK: Rect = super::rect(399, 11, 68, 39);
-const MODEL: Rect = super::rect(330, 165, 73, 39);
-const JUMP: Rect = super::rect(139, 165, 73, 39);
+const MODEL: Rect = super::rect(365, 39, 46, 26);
+const JUMP: Rect = super::rect(30, 8, 54, 54);
 const CANCEL_CARE: Rect = super::rect(137, 127, 206, 22);
-const MED: Rect = super::rect(250, 165, 71, 39);
+const MED: Rect = super::rect(108, 185, 34, 27);
 const APPLY: Rect = super::rect(315, 147, 78, 31);
 const STOP: Rect = super::rect(315, 181, 78, 25);
 const CLOSE_MED: Rect = super::rect(399, 11, 68, 39);
@@ -37,6 +40,9 @@ enum Role {
     Left,
     Right,
     Fire,
+    Ads,
+    Light,
+    Photo,
     Reload,
     Exit,
     Model,
@@ -61,6 +67,8 @@ pub struct Input {
     pub look_y: f32,
     pub lean: f32,
     pub fire: bool,
+    pub ads: bool,
+    pub light: bool,
     pub reload: bool,
     pub treatment: i32,
     pub jump: bool,
@@ -75,6 +83,10 @@ pub struct Controls {
     exit: bool,
     model: bool,
     shot: bool,
+    capture: bool,
+    capture_notice: Option<(bool, std::time::Instant)>,
+    ads: bool,
+    light: bool,
     med_open: bool,
     jump: bool,
     med_touch: Option<(i32, [f32; 2])>,
@@ -108,6 +120,12 @@ impl Controls {
             Role::Right
         } else if hit(FIRE, point) {
             Role::Fire
+        } else if hit(ADS, point) {
+            Role::Ads
+        } else if hit(LIGHT, point) {
+            Role::Light
+        } else if hit(PHOTO, point) {
+            Role::Photo
         } else if hit(RELOAD, point) {
             Role::Reload
         } else if hit(JUMP, point) {
@@ -194,6 +212,16 @@ impl Controls {
             .find(|f| f.is_some_and(|t| t.id == id))
         {
             if let Some(t) = slot.take() {
+                if t.role == Role::Ads && hit(ADS, point) {
+                    self.ads = !self.ads;
+                }
+                if t.role == Role::Light && hit(LIGHT, point) {
+                    self.light = !self.light;
+                }
+                if t.role == Role::Photo && hit(PHOTO, point) {
+                    self.capture = true;
+                    self.capture_notice = None;
+                }
                 if t.role == Role::Reload && hit(RELOAD, point) {
                     self.reload = true;
                 }
@@ -236,6 +264,10 @@ impl Controls {
         }
     }
 
+    pub fn presentation_flags(&self) -> (bool, bool, bool) {
+        (self.light, self.ads, self.med_open)
+    }
+
     pub fn close_med(&mut self) {
         if self.med_open {
             self.cancel();
@@ -247,6 +279,14 @@ impl Controls {
     }
     pub fn take_exit(&mut self) -> bool {
         std::mem::take(&mut self.exit)
+    }
+
+    pub fn take_capture(&mut self) -> bool {
+        std::mem::take(&mut self.capture)
+    }
+
+    pub fn capture_feedback(&mut self, success: bool) {
+        self.capture_notice = Some((success, std::time::Instant::now()));
     }
 
     pub fn take_model(&mut self) -> bool {
@@ -275,6 +315,7 @@ impl Controls {
         if self.med_open {
             return Input {
                 treatment,
+                light: self.light,
                 ..Input::default()
             };
         }
@@ -289,6 +330,8 @@ impl Controls {
             lean: f32::from(u8::from(self.held(Role::Right)))
                 - f32::from(u8::from(self.held(Role::Left))),
             fire,
+            ads: self.ads,
+            light: self.light,
             reload: std::mem::take(&mut self.reload),
             treatment,
             jump: std::mem::take(&mut self.jump),
@@ -307,55 +350,94 @@ pub struct Readout {
 }
 
 pub fn overlay(pixels: &mut [Color], controls: &Controls, data: Readout) {
+    overlay_live(
+        pixels,
+        controls,
+        data,
+        Report {
+            sight: f32::from(controls.ads),
+            ..Report::default()
+        },
+    );
+}
+
+fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report: Report) {
     let Some(pixels) = pixels.get_mut(..WIDTH * HEIGHT) else {
         return;
     };
     let mut hud = Paint(pixels);
     let plate = [13, 19, 22, 255];
     let button = [18, 25, 29, 255];
-    hud.dim(super::rect(128, 11, 101, 51), plate, 224);
-    hud.fill(super::rect(128, 11, 101, 1), EDGE);
-    hud.text(135, 17, "LAB / GT", TEAL);
-    hud.text(135, 30, &format!("CNT {:02}", data.contacts), WHITE);
-    hud.fill(super::rect(135, 47, 87, 4), EDGE);
-    hud.fill(
-        super::rect(135, 47, 87 * usize::from(data.health.min(100)) / 100, 4),
-        if data.health <= 30 { RED } else { TEAL },
-    );
-    hud.dim(super::rect(308, 11, 95, 49), plate, 224);
-    hud.fill(super::rect(308, 11, 95, 1), EDGE);
-    hud.text(315, 17, "AMMO", MUTED);
+    hud.dim(super::rect(179, 16, 162, 33), plate, 149);
+    hud.dim(super::rect(179, 16, 162, 1), TEAL, 130);
+    hud.dim(super::rect(239, 18, 1, 28), TEAL, 105);
+    hud.text(185, 20, "AMMO", MUTED);
     hud.text(
-        315,
+        185,
         32,
         &if data.reserve == u16::MAX {
             format!("{:02}/INF", data.loaded.min(99))
         } else {
             format!("{:02}/{:03}", data.loaded.min(99), data.reserve.min(999))
         },
-        if data.loaded == 0 { RED } else { WHITE },
+        if data.loaded == 0 { RED } else { AMBER },
+    );
+    hud.text(
+        246,
+        20,
+        &format!("CNT {} / K{}", data.contacts, report.kills),
+        WHITE,
+    );
+    if let Some((distance, hp)) = report.nearest {
+        hud.text(246, 32, &format!("{distance:.1}M / {hp}"), MUTED);
+    }
+    hud.fill(
+        super::rect(181, 46, 156 * usize::from(data.health.min(100)) / 100, 2),
+        if data.health < 35 { RED } else { TEAL },
     );
     if data.reload_fraction > 0. {
-        let width = (80.0 * data.reload_fraction.clamp(0., 1.)) as usize;
-        hud.fill(super::rect(315, 49, width, 3), AMBER);
+        let width = (51.0 * data.reload_fraction.clamp(0., 1.)) as usize;
+        hud.fill(super::rect(185, 42, width, 2), AMBER);
     }
     for (r, role, label, accent) in [
         (LEFT, Role::Left, "< L", TEAL),
         (RIGHT, Role::Right, "R >", TEAL),
         (FIRE, Role::Fire, "FIRE", AMBER),
         (RELOAD, Role::Reload, "LOAD", WHITE),
-        (EXIT, Role::Exit, "EXIT", MUTED),
+        (ADS, Role::Ads, "ADS", TEAL),
+        (LIGHT, Role::Light, "LIGHT", AMBER),
+        (EXIT, Role::Exit, "MENU", MUTED),
         (MODEL, Role::Model, "DZEK", TEAL),
         (JUMP, Role::Jump, "JUMP", TEAL),
     ] {
-        let down = controls.held(role);
-        hud.dim(
-            r,
-            if down { accent } else { button },
-            if down { 216 } else { 184 },
-        );
-        hud.fill(super::rect(r.x, r.y, r.w, 1), accent);
-        hud.fill(super::rect(r.x, r.y + r.h - 1, r.w, 1), EDGE);
+        let active = role == Role::Ads && controls.ads || role == Role::Light && controls.light;
+        let down = controls.held(role) || active;
+        if matches!(
+            role,
+            Role::Jump | Role::Left | Role::Right | Role::Fire | Role::Reload
+        ) {
+            let center = [(r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32];
+            let radius = (r.w.min(r.h) / 2) as f32;
+            hud.ring(
+                center,
+                radius,
+                radius,
+                if down { accent } else { button },
+                if down { 153 } else { 84 },
+            );
+            hud.ring(center, radius, 1.2, accent, if down { 215 } else { 126 });
+        } else {
+            hud.dim(
+                r,
+                if down { accent } else { button },
+                if down { 168 } else { 92 },
+            );
+            hud.dim(
+                super::rect(r.x, r.y + r.h - 1, r.w, 1),
+                accent,
+                if down { 240 } else { 105 },
+            );
+        }
         hud.text(
             r.x + (r.w - label.len() * 8) / 2,
             r.y + (r.h - 8) / 2,
@@ -363,16 +445,42 @@ pub fn overlay(pixels: &mut [Color], controls: &Controls, data: Readout) {
             if down { plate } else { accent },
         );
     }
+    let photo = controls.held(Role::Photo);
+    let mx = PHOTO.x + PHOTO.w / 2;
+    let my = PHOTO.y + PHOTO.h / 2;
+    hud.dim(PHOTO, button, if photo { 168 } else { 92 });
+    hud.dim(
+        super::rect(PHOTO.x, PHOTO.y + PHOTO.h - 1, PHOTO.w, 1),
+        TEAL,
+        130,
+    );
+    hud.fill(super::rect(mx - 10, my - 6, 20, 13), TEAL);
+    hud.fill(super::rect(mx - 4, my - 9, 8, 3), TEAL);
+    hud.fill(super::rect(mx - 8, my - 4, 16, 9), plate);
+    hud.ring([mx as f32, my as f32 + 0.5], 4., 1.4, WHITE, 255);
+    if let Some((ok, when)) = controls.capture_notice {
+        if when.elapsed().as_secs_f32() < 2.2 {
+            let (msg, accent) = if ok {
+                ("PHOTO SAVED", TEAL)
+            } else {
+                ("PHOTO FAILED", RED)
+            };
+            hud.dim(super::rect(308, 115, 106, 18), plate, 196);
+            hud.text(312, 120, msg, accent);
+        }
+    }
     hud.ring(PAD, 35., 1.3, TEAL, 150);
     let [x, y] = controls.stick();
     hud.ring([PAD[0] + x * 22., PAD[1] + y * 22.], 9., 9., TEAL, 190);
-    for (x, y, w, h) in [
-        (231, 107, 5, 1),
-        (244, 107, 5, 1),
-        (240, 99, 1, 5),
-        (240, 112, 1, 5),
-    ] {
-        hud.fill(super::rect(x, y, w, h), WHITE);
+    if report.sight < 0.89 {
+        for (x, y, w, h) in [
+            (231, 107, 5, 1),
+            (244, 107, 5, 1),
+            (240, 99, 1, 5),
+            (240, 112, 1, 5),
+        ] {
+            hud.fill(super::rect(x, y, w, h), WHITE);
+        }
     }
 }
 
@@ -382,8 +490,12 @@ pub struct Report {
     pub complete: bool,
     pub failed: bool,
     pub seconds: f32,
+    pub kills: u8,
     pub overheated: bool,
     pub jammed: bool,
+    pub care_interrupted: bool,
+    pub sight: f32,
+    pub nearest: Option<(f32, u16)>,
 }
 
 pub fn overlay_trauma(
@@ -432,11 +544,17 @@ pub fn overlay_trauma(
         }
     }
     if !controls.med_open || report.failed || report.complete {
-        overlay(pixels, controls, readout);
+        overlay_live(pixels, controls, readout, report);
         let mut p = Paint(pixels);
         if !report.failed && !report.complete {
             let accent = if telemetry[36] > 0. { RED } else { TEAL };
-            p.panel_button(MED, "MED", accent, controls.held(Role::Med));
+            p.dim(MED, panel, if controls.held(Role::Med) { 190 } else { 92 });
+            p.text(
+                MED.x + (MED.w - 24) / 2,
+                MED.y + (MED.h - 8) / 2,
+                "MED",
+                accent,
+            );
         }
         let msg = if report.failed {
             Some(("OPERATOR DOWN", RED))
@@ -444,6 +562,8 @@ pub fn overlay_trauma(
             Some(("SECTOR CLEAR", TEAL))
         } else if telemetry[31] >= 0. {
             Some(("CARE / TAP TO STOP", AMBER))
+        } else if report.care_interrupted {
+            Some(("CARE INTERRUPTED", RED))
         } else if report.jammed {
             Some(("JAM / TAP LOAD", AMBER))
         } else if report.overheated {
@@ -452,14 +572,33 @@ pub fn overlay_trauma(
             Some(("WOUNDED / MED", RED))
         } else if monitor[3] > 0.5 {
             Some(("WINDED / WALK", AMBER))
+        } else if report.seconds < 5. {
+            Some(("CLEAR THE SECTOR", TEAL))
         } else {
             None
         };
+        let summary = format!(
+            "{:03}s  LEFT {:02}  K {:02}",
+            report.seconds.clamp(0., 999.) as u32,
+            readout.contacts.min(99),
+            report.kills.min(99)
+        );
+        p.dim(super::rect(150, 176, 180, 10), panel, 82);
+        p.text(240 - summary.len() * 4, 177, &summary, WHITE);
         if let Some((label, color)) = msg {
-            p.dim(CANCEL_CARE, panel, 200);
-            p.text(240 - label.len() * 4, 134, label, color);
             if telemetry[31] >= 0. {
+                p.dim(CANCEL_CARE, panel, 180);
+                p.text(240 - label.len() * 4, 134, label, color);
                 p.fill(super::rect(137, 147, bar(206, telemetry[33]), 2), AMBER);
+            } else {
+                let y = if report.complete || report.failed {
+                    64
+                } else {
+                    163
+                };
+                let w = label.len() * 8;
+                p.dim(super::rect(235 - w / 2, y - 1, w + 10, 10), panel, 86);
+                p.text(240 - w / 2, y, label, color);
             }
         }
         return;
@@ -698,8 +837,8 @@ mod tests {
     fn triage_releases_combat_fingers_and_emits_treatment_once() {
         let mut h = Controls::default();
         h.down(1, [425., 28.]);
-        h.down(2, [280., 185.]);
-        h.up(2, [280., 185.]);
+        h.down(2, [125., 199.]);
+        h.up(2, [125., 199.]);
         assert!(!h.take_input().fire);
         h.down(2, [20., 154.]);
         h.up(2, [20., 154.]);
@@ -725,13 +864,49 @@ mod tests {
         assert!(!h.take_input().sprint);
         h.moved(1, [63., 124.]);
         assert!(h.take_input().sprint);
-        h.down(2, [170., 180.]);
+        h.down(2, [56., 35.]);
         assert!(!h.take_input().jump);
-        h.up(2, [170., 180.]);
+        h.up(2, [56., 35.]);
         assert!(h.take_input().jump);
         assert!(!h.take_input().jump);
         h.cancel();
         assert!(!h.take_input().sprint);
+    }
+
+    #[test]
+    fn photo_is_a_single_release_edge_and_never_fires() {
+        let mut h = Controls::default();
+        h.down(7, [240., 202.]);
+        h.up(7, [400., 135.]);
+        assert!(!h.take_capture());
+        h.down(7, [240., 202.]);
+        assert!(!h.take_capture());
+        h.up(7, [240., 202.]);
+        assert!(h.take_capture());
+        assert!(!h.take_capture());
+        assert!(!h.take_input().fire);
+    }
+
+    #[test]
+    fn ads_and_light_toggle_on_release_without_stealing_existing_controls() {
+        let mut h = Controls::default();
+        h.down(1, [374., 117.]);
+        assert!(!h.take_input().ads);
+        h.up(1, [330., 117.]);
+        assert!(!h.take_input().ads);
+        h.down(1, [374., 117.]);
+        h.up(1, [374., 117.]);
+        assert!(h.take_input().ads);
+        assert!(h.take_input().ads);
+        h.down(2, [446., 84.]);
+        h.up(2, [446., 84.]);
+        assert!(h.take_input().light);
+        h.down(3, [435., 32.]);
+        let input = h.take_input();
+        assert!(input.fire && input.ads && input.light);
+        h.cancel();
+        let input = h.take_input();
+        assert!(!input.fire && !input.ads && !input.light);
     }
 
     #[test]
@@ -740,24 +915,24 @@ mod tests {
         h.portrait_down(1, [430., 28.]);
         h.up(1, [430., 28.]);
         assert!(!h.take_input().fire);
-        h.portrait_down(1, [340., 175.]);
-        h.up(1, [340., 175.]);
+        h.portrait_down(1, [387., 51.]);
+        h.up(1, [387., 51.]);
         assert!(!h.take_model());
-        h.portrait_down(1, [270., 29.]);
-        h.up(1, [270., 29.]);
+        h.portrait_down(1, [384., 199.]);
+        h.up(1, [384., 199.]);
         assert!(h.take_exit());
-        h.down(1, [280., 185.]);
-        h.up(1, [280., 185.]);
-        h.portrait_down(1, [270., 29.]);
-        h.up(1, [270., 29.]);
+        h.down(1, [125., 199.]);
+        h.up(1, [125., 199.]);
+        h.portrait_down(1, [384., 199.]);
+        h.up(1, [384., 199.]);
         assert!(h.take_exit());
     }
 
     #[test]
     fn inspector_capture_rotates_without_triggering_back_or_leaking_input() {
         let mut h = Controls::default();
-        h.down(6, [350., 180.]);
-        h.up(6, [350., 180.]);
+        h.down(6, [387., 51.]);
+        h.up(6, [387., 51.]);
         assert!(h.take_model());
         assert!(!h.take_model());
         let mut i = Inspector::default();
@@ -779,7 +954,7 @@ mod tests {
         h.moved(1, [60., 134.]);
         h.down(2, [300., 100.]);
         h.moved(2, [320., 90.]);
-        h.down(3, [30., 22.]);
+        h.down(3, [104., 32.]);
         h.down(4, [429., 30.]);
         let i = h.take_input();
         assert!(
@@ -800,11 +975,11 @@ mod tests {
     #[test]
     fn tap_edges_are_delivered_once_and_release_outside_does_not_reload() {
         let mut h = Controls::default();
-        h.down(0, [431., 180.]);
+        h.down(0, [387., 23.]);
         h.up(0, [100., 150.]);
         assert!(!h.take_input().reload);
-        h.down(0, [431., 180.]);
-        h.up(0, [431., 180.]);
+        h.down(0, [387., 23.]);
+        h.up(0, [387., 23.]);
         assert!(h.take_input().reload);
         assert!(!h.take_input().reload);
         h.down(0, [429., 30.]);

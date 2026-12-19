@@ -1,0 +1,55 @@
+name: GuNTest Android smoke
+on:
+  push:
+    branches: ["work/guntest-complete-port"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 platform-tools emulator system-images;android-35;google_apis;x86_64'
+          accept-android-sdk-licenses: true
+          cmdline-tools-version: 12266719
+      - name: Build native x86_64 QA APK
+        run: |
+          cargo install cargo-apk --locked
+          cargo apk build --package company-android --target x86_64-linux-android --features device-smoke
+      - name: Boot emulator and exercise real Android touch routing
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          echo no | avdmanager create avd --name company-smoke --package 'system-images;android-35;google_apis;x86_64' --device pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -avd company-smoke -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell wm size 720x1600
+          adb shell wm density 260
+          app=com.wolfcody.deathiscompanyproperty
+          file="$(find target -type f -path '*/apk/*.apk' -print -quit)"
+          test -f "$file"
+          adb install "$file"
+          adb logcat -c
+          adb shell am start -W -n "$app/android.app.NativeActivity"
+          python3 tools/guntest_android_smoke.py
+      - name: Upload smoke screenshots and device log
+        if: always()
+        run: |
+          mkdir -p smoke
+          cp /tmp/emulator.log smoke/ 2>/dev/null || true
+          timeout 12 adb logcat -d > smoke/logcat.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guntest-android-smoke
+          path: smoke/

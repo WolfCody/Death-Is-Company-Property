@@ -1,0 +1,80 @@
+"""Exercise real Android NativeActivity touch routing (device-smoke feature)."""
+import pathlib
+import re
+import struct
+import subprocess
+import time
+
+OUT = pathlib.Path("smoke")
+OUT.mkdir(exist_ok=True)
+LOG = "COMPANY_SMOKE"
+
+
+def adb(*args):
+    return subprocess.check_output(["adb", *args], timeout=20)
+
+
+def wait_log(pattern, start=0):
+    for _ in range(60):
+        logs = adb("logcat", "-d", "-s", "CompanyProperty:W").decode(errors="replace")
+        hits = re.findall(pattern, logs[start:])
+        if hits:
+            return (hits[-1], len(logs))
+        time.sleep(0.35)
+    raise AssertionError(f"no {pattern!r} in device log: {logs[-1500:]}")
+
+
+def screen(name):
+    data = adb("exec-out", "screencap", "-p")
+    assert data.startswith(b"\x89PNG\r\n\x1a\n"), "no Android framebuffer"
+    (OUT / f"{name}.png").write_bytes(data)
+    width, height = struct.unpack(">II", data[16:24])
+    assert width > height, (width, height)
+
+
+def tap(local_x, local_y, viewport):
+    left, top, scale = map(float, viewport)
+    x, y = round(left + local_x * scale), round(top + local_y * scale)
+    adb("shell", "input", "tap", str(x), str(y))
+
+
+view_pat = LOG + r" viewport (-?[.0-9]+) (-?[.0-9]+) ([.0-9]+)"
+
+
+def on_panel(panel, start=0):
+    return wait_log(view_pat + " " + panel, start)
+
+
+terminal, cursor = on_panel("Terminal")
+screen("01-terminal")
+tap(180, 203, terminal)
+briefing, cursor = on_panel("Briefing", cursor)
+tap(236, 203, briefing)
+suit, cursor = on_panel("Suit", cursor)
+tap(239, 200, suit)
+arena, cursor = on_panel("Drill", cursor)
+screen("02-guntest")
+tap(436, 31, arena)
+_, cursor = wait_log(LOG + " shot", cursor)
+tap(387, 22, arena)
+_, cursor = wait_log(LOG + " reload", cursor)
+tap(446, 84, arena)
+_, cursor = wait_log(LOG + " light true", cursor)
+tap(374, 117, arena)
+_, cursor = wait_log(LOG + " ads true", cursor)
+time.sleep(0.5)
+screen("03-aim-and-light")
+tap(240, 201, arena)
+_, cursor = wait_log(r"Company screenshot saved: Pictures/Company/[^\s]+", cursor)
+tap(125, 199, arena)
+_, cursor = wait_log(LOG + " med true", cursor)
+screen("04-triage")
+tap(429, 30, arena)
+_, cursor = wait_log(LOG + " med false", cursor)
+tap(384, 199, arena)
+suit, cursor = on_panel("Suit", cursor)
+tap(239, 200, suit)
+arena, cursor = on_panel("Drill", cursor)
+tap(436, 31, arena)
+wait_log(LOG + " shot", cursor)
+screen("05-reentered")

@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(target_os = "android")]
 use android_activity::{
     input::{InputEvent, KeyAction, Keycode, MotionAction},
     ndk::{hardware_buffer_format::HardwareBufferFormat, native_window::NativeWindow},
     AndroidApp, InputStatus, MainEvent, PollEvent,
 };
+#[cfg(target_os = "android")]
 use company_audio::android::Mixer;
-use company_game::drill::{Drill, DrillInput};
+use company_game::drill::{Drill, DrillAudio, DrillInput};
 use company_ui::{
     dzek_preview::{DzekPreview, PreviewError},
     hud::{self, Controls, Inspector},
-    test_scene::{Camera, EnemyPose, SceneRenderer, Trace},
+    test_scene::{ArenaLighting, Camera, EnemyPose, SceneRenderer, Trace},
     viewmodel::{Foreground, Pose},
     Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "android")]
+use std::time::Instant;
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
+#[cfg(target_os = "android")]
 const FRAME: Duration = Duration::from_nanos(33_333_333);
 
 struct AppUi {
@@ -24,14 +29,15 @@ struct AppUi {
     controls: Controls,
     drill: Option<Drill>,
     scene: SceneRenderer,
-    audio: Option<Mixer>,
-    audio_failed: bool,
     foreground: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
     traces: Vec<Trace>,
     pixels: Vec<[u8; 4]>,
+    #[cfg(target_os = "android")]
     columns: Vec<Option<usize>>,
+    #[cfg(all(target_os = "android", feature = "device-smoke"))]
+    smoke_view: Option<(Screen, Viewport)>,
 }
 
 impl AppUi {
@@ -74,6 +80,67 @@ impl AppUi {
         self.terminal.back();
     }
 
+    fn pointer_move(&mut self, id: i32, [x, y]: [f32; 2], viewport: Option<Viewport>) {
+        if !self.is_drill() {
+            return;
+        }
+        if let Some(v) = viewport {
+            let point = v.local_xy(x, y);
+            if let Some(inspect) = &mut self.inspect {
+                inspect.moved(id, point);
+            } else {
+                self.controls.moved(id, point);
+            }
+        }
+    }
+
+    fn pointer_edge(
+        &mut self,
+        id: i32,
+        [x, y]: [f32; 2],
+        down: bool,
+        viewport: Option<Viewport>,
+        landscape: bool,
+    ) {
+        if self.is_drill() {
+            let point = viewport.map_or([f32::NAN; 2], |v| v.local_xy(x, y));
+            if let Some(inspect) = &mut self.inspect {
+                if down {
+                    inspect.down(id, point);
+                } else if inspect.up(id, point) {
+                    self.back();
+                }
+            } else {
+                if down {
+                    if landscape {
+                        self.controls.down(id, point);
+                    } else {
+                        self.controls.portrait_down(id, point);
+                    }
+                } else {
+                    self.controls.up(id, point);
+                }
+                if self.controls.take_exit() {
+                    self.back();
+                } else if self.controls.take_model() {
+                    self.cancel();
+                    self.inspect = Some(Inspector::default());
+                }
+            }
+        } else {
+            let point = viewport.and_then(|v| v.logical(x, y));
+            if down {
+                self.terminal.touch_down(id, point);
+            } else {
+                self.terminal.touch_up(id, point);
+                if self.is_drill() {
+                    self.drill = Some(Drill::default());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
     fn route(
         &mut self,
         event: &InputEvent<'_>,
@@ -84,15 +151,8 @@ impl AppUi {
             InputEvent::MotionEvent(motion) => match motion.action() {
                 MotionAction::Cancel => self.cancel(),
                 MotionAction::Move if self.is_drill() => {
-                    if let Some(v) = viewport {
-                        for p in motion.pointers() {
-                            let point = v.local_xy(p.x(), p.y());
-                            if let Some(inspect) = &mut self.inspect {
-                                inspect.moved(p.pointer_id(), point);
-                            } else {
-                                self.controls.moved(p.pointer_id(), point);
-                            }
-                        }
+                    for p in motion.pointers() {
+                        self.pointer_move(p.pointer_id(), [p.x(), p.y()], viewport);
                     }
                 }
                 MotionAction::Down
@@ -102,48 +162,17 @@ impl AppUi {
                     let index = motion.pointer_index();
                     if index < motion.pointer_count() {
                         let p = motion.pointer_at_index(index);
-                        let is_down = matches!(
+                        let down = matches!(
                             motion.action(),
                             MotionAction::Down | MotionAction::PointerDown
                         );
-                        let id = p.pointer_id();
-                        if self.is_drill() {
-                            let point =
-                                viewport.map_or([f32::NAN; 2], |v| v.local_xy(p.x(), p.y()));
-                            if let Some(inspect) = &mut self.inspect {
-                                if is_down {
-                                    inspect.down(id, point);
-                                } else if inspect.up(id, point) {
-                                    self.back();
-                                }
-                            } else {
-                                if is_down {
-                                    if landscape {
-                                        self.controls.down(id, point);
-                                    } else {
-                                        self.controls.portrait_down(id, point);
-                                    }
-                                } else {
-                                    self.controls.up(id, point);
-                                }
-                                if self.controls.take_exit() {
-                                    self.back();
-                                } else if self.controls.take_model() {
-                                    self.cancel();
-                                    self.inspect = Some(Inspector::default());
-                                }
-                            }
-                        } else {
-                            let point = viewport.and_then(|v| v.logical(p.x(), p.y()));
-                            if is_down {
-                                self.terminal.touch_down(id, point);
-                            } else {
-                                self.terminal.touch_up(id, point);
-                                if self.is_drill() {
-                                    self.drill = Some(Drill::default());
-                                }
-                            }
-                        }
+                        self.pointer_edge(
+                            p.pointer_id(),
+                            [p.x(), p.y()],
+                            down,
+                            viewport,
+                            landscape,
+                        );
                     }
                 }
                 _ => {}
@@ -161,7 +190,10 @@ impl AppUi {
         InputStatus::Handled
     }
 
-    fn step(&mut self) {
+    fn step(&mut self) -> DrillAudio {
+        if !self.is_live_drill() {
+            return DrillAudio::default();
+        }
         let input = self.controls.take_input();
         if let Some(drill) = &mut self.drill {
             drill.step(
@@ -176,6 +208,8 @@ impl AppUi {
                     sprint: input.sprint,
                     jump: input.jump,
                     treatment: input.treatment,
+                    ads: input.ads,
+                    light: input.light,
                 },
                 TICK.as_secs_f32(),
             );
@@ -185,25 +219,80 @@ impl AppUi {
             if complete || failed {
                 self.controls.close_med();
             }
-            let events = drill.take_audio();
-            if !events.is_empty() && !self.audio_failed {
-                if self.audio.is_none() {
-                    match Mixer::new() {
-                        Ok(mixer) => self.audio = Some(mixer),
-                        Err(error) => {
-                            log::warn!("GuNTest audio unavailable: {error}");
-                            self.audio_failed = true;
-                        }
-                    }
-                }
-                if let Some(mixer) = &mut self.audio {
-                    mixer.emit(events.shot, events.reload, events.footsteps);
-                    if let Some(shot) = events.hostile {
-                        mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
-                    }
-                }
-            }
+            drill.take_audio()
+        } else {
+            DrillAudio::default()
         }
+    }
+
+    fn live_frame(&mut self, width: usize, height: usize) {
+        let Some(drill) = &self.drill else {
+            return;
+        };
+        let view = drill.view();
+        let camera = Camera {
+            x: view.x,
+            y: view.y,
+            z: view.z,
+            yaw: view.yaw,
+            pitch: view.pitch,
+            roll: view.roll,
+        };
+        self.scene.render_fighters_lit(
+            &mut self.pixels,
+            width,
+            height,
+            camera,
+            ArenaLighting {
+                flashlight: drill.flashlight(),
+                muzzle_flash: drill.bolt_progress(),
+            },
+            drill.enemy_frames().map(|a| EnemyPose {
+                pos: [a.pos.x, a.pos.y],
+                face: [a.face.x, a.face.y],
+                lean: a.lean,
+                stride: a.stride,
+                flash: a.flash,
+                reload: a.reload,
+                plates: a.plates,
+                down: a.down,
+            }),
+        );
+        self.traces.clear();
+        self.traces.extend(drill.traces().map(|t| Trace {
+            from: t.from,
+            to: t.to,
+            age: t.age,
+            impact: t.impact,
+            struck_target: t.struck_target,
+        }));
+        self.scene
+            .traces(&mut self.pixels, width, height, camera, &self.traces);
+        self.foreground.render(
+            &mut self.pixels,
+            width,
+            height,
+            Pose {
+                reload: drill.reload_progress(),
+                bolt: drill.bolt_progress(),
+                roll: view.roll,
+                motion: drill.weapon_motion(),
+                sight: drill.sight(),
+            },
+        );
+        self.scene
+            .bodycam(&mut self.pixels, width, height, drill.elapsed());
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn clean_photo(&mut self) -> Vec<[u8; 4]> {
+        const W: usize = 1280;
+        const H: usize = 576;
+        let mut pixels = vec![[0; 4]; W * H];
+        std::mem::swap(&mut pixels, &mut self.pixels);
+        self.live_frame(W, H);
+        std::mem::swap(&mut pixels, &mut self.pixels);
+        pixels
     }
 
     fn frame(&mut self, landscape: bool) {
@@ -217,62 +306,13 @@ impl AppUi {
             hud::inspection_overlay(&mut self.pixels, dzek.is_ok());
             return;
         }
-        if let Some(drill) = &self.drill {
+        if self.drill.is_some() {
             if !landscape {
                 hud::rotate_notice(&mut self.pixels);
                 return;
             }
-            let view = drill.view();
-            let camera = Camera {
-                x: view.x,
-                y: view.y,
-                z: view.z,
-                yaw: view.yaw,
-                pitch: view.pitch,
-                roll: view.roll,
-            };
-            self.scene.render_fighters(
-                &mut self.pixels,
-                hud::WIDTH,
-                hud::HEIGHT,
-                camera,
-                drill.enemy_frames().map(|a| EnemyPose {
-                    pos: [a.pos.x, a.pos.y],
-                    face: [a.face.x, a.face.y],
-                    lean: a.lean,
-                    stride: a.stride,
-                    flash: a.flash,
-                    reload: a.reload,
-                    plates: a.plates,
-                    down: a.down,
-                }),
-            );
-            self.traces.clear();
-            self.traces.extend(drill.traces().map(|t| Trace {
-                from: t.from,
-                to: t.to,
-                age: t.age,
-                impact: t.impact,
-                struck_target: t.struck_target,
-            }));
-            self.scene.traces(
-                &mut self.pixels,
-                hud::WIDTH,
-                hud::HEIGHT,
-                camera,
-                &self.traces,
-            );
-            self.foreground.render(
-                &mut self.pixels,
-                hud::WIDTH,
-                hud::HEIGHT,
-                Pose {
-                    reload: drill.reload_progress(),
-                    bolt: drill.bolt_progress(),
-                    roll: view.roll,
-                    motion: drill.weapon_motion(),
-                },
-            );
+            self.live_frame(hud::WIDTH, hud::HEIGHT);
+            let drill = self.drill.as_ref().expect("checked before live frame");
             let (loaded, reserve) = drill.ammo();
             let (reports, complete, failed) = drill.status();
             let (overheated, jammed) = drill.weapon_warnings();
@@ -290,11 +330,15 @@ impl AppUi {
                 &drill.medical_monitor(),
                 hud::Report {
                     reports,
+                    kills: drill.kills(),
+                    nearest: drill.nearest_hostile(),
+                    sight: drill.sight(),
                     complete,
                     failed,
                     seconds: drill.elapsed(),
                     overheated,
                     jammed,
+                    care_interrupted: drill.care_interrupted(),
                 },
             );
         } else {
@@ -303,29 +347,40 @@ impl AppUi {
     }
 }
 
+impl AppUi {
+    fn new() -> Self {
+        let contract = company_game::Contract::default();
+        Self {
+            terminal: Terminal::default(),
+            readout: SuitReadout {
+                health: contract.player.health.clamp(0., 100.) as u8,
+                salvage: contract.salvage,
+                debt: contract.debt,
+                soup_cost: contract.soup_cost,
+            },
+            drill: None,
+            controls: Controls::default(),
+            scene: SceneRenderer::default(),
+            foreground: Foreground::default(),
+            inspect: None,
+            dzek: None,
+            traces: Vec::with_capacity(4),
+            #[cfg(target_os = "android")]
+            columns: Vec::new(),
+            #[cfg(all(target_os = "android", feature = "device-smoke"))]
+            smoke_view: None,
+            pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 pub fn run(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_tag("CompanyProperty"));
-    let contract = company_game::Contract::default();
-    let mut ui = AppUi {
-        terminal: Terminal::default(),
-        readout: SuitReadout {
-            health: contract.player.health.clamp(0., 100.) as u8,
-            salvage: contract.salvage,
-            debt: contract.debt,
-            soup_cost: contract.soup_cost,
-        },
-        drill: None,
-        controls: Controls::default(),
-        scene: SceneRenderer::default(),
-        audio: None,
-        audio_failed: false,
-        foreground: Foreground::default(),
-        inspect: None,
-        dzek: None,
-        traces: Vec::with_capacity(4),
-        columns: Vec::new(),
-        pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
-    };
+    let mut ui = AppUi::new();
+    let mut audio: Option<Mixer> = None;
+    let mut audio_failed = false;
+    let mut photo_job: Option<std::sync::mpsc::Receiver<Result<String, String>>> = None;
     let mut window: Option<NativeWindow> = None;
     let mut running = true;
     let mut focused = false;
@@ -340,7 +395,7 @@ pub fn run(app: AndroidApp) {
             && ui.is_live_drill()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
         app.poll_events(
-            active.then_some(Duration::from_millis(8)),
+            (active || photo_job.is_some()).then_some(Duration::from_millis(8)),
             |event| match event {
                 PollEvent::Main(MainEvent::InitWindow { .. }) => {
                     window = app.native_window();
@@ -408,7 +463,22 @@ pub fn run(app: AndroidApp) {
                 });
                 let live_before = ui.is_live_drill();
                 let landscape = window.as_ref().is_some_and(|w| w.width() > w.height());
+                #[cfg(feature = "device-smoke")]
+                let before = ui.controls.presentation_flags();
                 let status = ui.route(event, view, landscape);
+                #[cfg(feature = "device-smoke")]
+                {
+                    let after = ui.controls.presentation_flags();
+                    for (key, was, now) in [
+                        ("light", before.0, after.0),
+                        ("ads", before.1, after.1),
+                        ("med", before.2, after.2),
+                    ] {
+                        if was != now {
+                            log::warn!("COMPANY_SMOKE {key} {now}");
+                        }
+                    }
+                }
                 if matches!(status, InputStatus::Handled)
                     && (!active || live_before != ui.is_live_drill())
                 {
@@ -416,6 +486,51 @@ pub fn run(app: AndroidApp) {
                 }
                 status
             }) {}
+        }
+        if ui.controls.take_capture()
+            && ui.is_live_drill()
+            && resumed
+            && focused
+            && window.as_ref().is_some_and(|w| w.width() > w.height())
+            && photo_job.is_none()
+        {
+            let frame = ui.clean_photo();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let photo_app = app.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("company-photo".into())
+                .spawn(move || {
+                    let result = crate::photo::capture(&photo_app, &frame, 1280, 576);
+                    let _ = tx.send(result);
+                })
+            {
+                log::warn!("Company screenshot worker unavailable: {error}");
+                ui.controls.capture_feedback(false);
+            } else {
+                photo_job = Some(rx);
+            }
+            // Rendering a still should not advance several combat steps at once.
+            clock = Instant::now();
+            accumulated = Duration::ZERO;
+        }
+        if let Some(job) = &photo_job {
+            match job.try_recv() {
+                Ok(result) => {
+                    ui.controls.capture_feedback(result.is_ok());
+                    match result {
+                        Ok(path) => log::warn!("Company screenshot saved: {path}"),
+                        Err(error) => log::warn!("Company screenshot failed: {error}"),
+                    }
+                    photo_job = None;
+                    redraw = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    ui.controls.capture_feedback(false);
+                    photo_job = None;
+                    redraw = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
         let now = Instant::now();
         let active_now = resumed
@@ -425,15 +540,41 @@ pub fn run(app: AndroidApp) {
         if active && active_now {
             accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
             while accumulated >= TICK {
-                ui.step();
+                let events = ui.step();
+                #[cfg(feature = "device-smoke")]
+                {
+                    if events.shot {
+                        log::warn!("COMPANY_SMOKE shot");
+                    }
+                    if events.reload & 1 != 0 {
+                        log::warn!("COMPANY_SMOKE reload");
+                    }
+                }
+                if !events.is_empty() && !audio_failed {
+                    if audio.is_none() {
+                        match Mixer::new() {
+                            Ok(mixer) => audio = Some(mixer),
+                            Err(error) => {
+                                log::warn!("GuNTest audio unavailable: {error}");
+                                audio_failed = true;
+                            }
+                        }
+                    }
+                    if let Some(mixer) = &mut audio {
+                        mixer.emit(events.shot, events.reload, events.footsteps);
+                        if let Some(shot) = events.hostile {
+                            mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
+                        }
+                    }
+                }
                 accumulated -= TICK;
             }
         } else {
             accumulated = Duration::ZERO;
             if !active_now {
                 next_frame = now;
-                ui.audio = None;
-                ui.audio_failed = false;
+                audio = None;
+                audio_failed = false;
             }
         }
         clock = now;
@@ -447,6 +588,7 @@ pub fn run(app: AndroidApp) {
     }
 }
 
+#[cfg(target_os = "android")]
 fn fit(
     app: &AndroidApp,
     width: usize,
@@ -468,6 +610,7 @@ fn fit(
     Viewport::fit_canvas(r, canvas_w, canvas_h)
 }
 
+#[cfg(target_os = "android")]
 fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     ui.frame(window.width() > window.height());
     let size = ui.frame_size();
@@ -481,6 +624,20 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
         return;
     }
     let viewport = fit(app, buffer.width(), buffer.height(), size);
+    #[cfg(feature = "device-smoke")]
+    if let Some(v) = viewport {
+        let screen = ui.terminal.screen();
+        if ui.smoke_view != Some((screen, v)) {
+            ui.smoke_view = Some((screen, v));
+            log::warn!(
+                "COMPANY_SMOKE viewport {:.4} {:.4} {:.6} {:?}",
+                v.left,
+                v.top,
+                v.scale,
+                screen
+            );
+        }
+    }
     let Some(lines) = buffer.lines() else {
         return;
     };
@@ -509,5 +666,287 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
                 dest.write(channel);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAFE: [usize; 4] = [89, 15, 1950, 879];
+
+    fn viewport(ui: &AppUi) -> Viewport {
+        let (w, h) = ui.frame_size();
+        Viewport::fit_canvas(SAFE, w, h).unwrap()
+    }
+
+    fn physical(v: Viewport, [x, y]: [f32; 2]) -> [f32; 2] {
+        [v.left + x * v.scale, v.top + y * v.scale]
+    }
+
+    fn edge(ui: &mut AppUi, id: i32, local: [f32; 2], down: bool) {
+        let v = viewport(ui);
+        ui.pointer_edge(id, physical(v, local), down, Some(v), true);
+    }
+
+    fn tap(ui: &mut AppUi, x: f32, y: f32) {
+        edge(ui, 10, [x, y], true);
+        edge(ui, 10, [x, y], false);
+    }
+
+    fn move_touch(ui: &mut AppUi, id: i32, local: [f32; 2]) {
+        let v = viewport(ui);
+        ui.pointer_move(id, physical(v, local), Some(v));
+    }
+
+    fn enter(ui: &mut AppUi) {
+        tap(ui, 169., 200.);
+        assert_eq!(ui.terminal.screen(), Screen::Briefing);
+        tap(ui, 240., 200.);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
+        tap(ui, 240., 200.);
+        assert!(ui.is_live_drill());
+        assert_eq!(ui.drill.as_ref().unwrap().ammo(), (30, u16::MAX));
+    }
+
+    fn walk(ui: &mut AppUi, dx: f32, dy: f32, ticks: usize) {
+        edge(ui, 1, [61., 162.], true);
+        move_touch(ui, 1, [61. + dx, 162. + dy]);
+        for _ in 0..ticks {
+            ui.step();
+        }
+        edge(ui, 1, [61. + dx, 162. + dy], false);
+        for _ in 0..12 {
+            ui.step();
+        }
+    }
+
+    #[test]
+    fn native_terminal_route_shot_reload_inspection_exit_and_reentry() {
+        let mut ui = AppUi::new();
+        let contract = ui.readout;
+        enter(&mut ui);
+        ui.frame(true);
+        let first = ui.pixels.clone();
+        tap(&mut ui, 435., 32.);
+        assert!(ui.step().shot);
+        assert_eq!(ui.drill.as_ref().unwrap().ammo().0, 29);
+        ui.frame(true);
+        assert!(first != ui.pixels, "shot affects the rendered frame");
+        tap(&mut ui, 387., 22.);
+        assert_eq!(ui.step().reload, 1, "reload started from the tap");
+        let mut received = 0;
+        for _ in 0..145 {
+            received |= ui.step().reload;
+        }
+        assert_eq!(received & 6, 6, "actual reload emitted insert and bolt");
+        assert_eq!(ui.drill.as_ref().unwrap().ammo(), (30, u16::MAX));
+
+        let t = ui.drill.as_ref().unwrap().elapsed();
+        tap(&mut ui, 387., 52.);
+        assert!(!ui.is_live_drill());
+        ui.frame(true);
+        let rear = ui.pixels.clone();
+        edge(&mut ui, 1, [230., 110.], true);
+        move_touch(&mut ui, 1, [315., 110.]);
+        edge(&mut ui, 1, [315., 110.], false);
+        ui.frame(true);
+        assert!(
+            rear != ui.pixels,
+            "model drag rotates the actual rasterized wolf"
+        );
+        assert!(ui.step().is_empty());
+        assert_eq!(
+            ui.drill.as_ref().unwrap().elapsed(),
+            t,
+            "inspection freezes combat"
+        );
+        tap(&mut ui, 429., 30.);
+        assert!(ui.is_live_drill());
+        tap(&mut ui, 384., 199.);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
+        assert!(ui.drill.is_none());
+        tap(&mut ui, 240., 200.);
+        let d = ui.drill.as_ref().unwrap();
+        assert_eq!(
+            (d.ammo(), d.health(), d.hostile_count(), d.elapsed()),
+            ((30, u16::MAX), 100, 4, 0.)
+        );
+        assert_eq!(ui.readout, contract);
+    }
+
+    #[test]
+    fn live_round_wound_and_bandage_through_the_touch_hud() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        // Round the spawn lane's corner into the original GuNTest map.
+        walk(&mut ui, 0., -27., 94);
+        walk(&mut ui, -27., 0., 36);
+        walk(&mut ui, 0., -26., 85);
+        let mut heard = false;
+        for _ in 0..540 {
+            let m = ui.drill.as_ref().unwrap().medical_telemetry();
+            if m[36] > 0. && m[37] > 0. {
+                break;
+            }
+            heard |= ui.step().hostile.is_some();
+        }
+        let before = ui.drill.as_ref().unwrap().medical_telemetry();
+        assert!(
+            heard || ui.drill.as_ref().unwrap().status().0 > 0,
+            "no hostile contact"
+        );
+        assert!(
+            before[36] > 0. && before[37] > 0.,
+            "no treatable wound; packet: {before:?}"
+        );
+        tap(&mut ui, 125., 199.);
+        ui.frame(true);
+        tap(&mut ui, 345., 77.); // WRAP
+        tap(&mut ui, 350., 161.); // APPLY auto-selected triage zone
+        assert!(!ui.step().shot);
+        assert_eq!(ui.drill.as_ref().unwrap().medical_telemetry()[31], 0.);
+        tap(&mut ui, 435., 32.);
+        assert!(!ui.step().shot, "treatment actually locks the hands");
+        for _ in 0..140 {
+            if ui.drill.as_ref().unwrap().care_interrupted() {
+                break;
+            }
+            ui.step();
+        }
+        assert!(
+            ui.drill.as_ref().unwrap().care_interrupted(),
+            "fire should interrupt treatment"
+        );
+        assert_eq!(
+            ui.drill.as_ref().unwrap().medical_telemetry()[28],
+            before[28]
+        );
+
+        walk(&mut ui, 0., 29., 126);
+        walk(&mut ui, 30., 0., 64);
+        // Move behind the center lane's cover before trying care again.
+        walk(&mut ui, 0., 27., 55);
+        let safe = ui.drill.as_ref().unwrap().medical_telemetry();
+        let priority = safe[35] as usize;
+        assert!(
+            safe[7 + priority] > 0. && safe[37] > 0.,
+            "must reach cover with a treatable wound"
+        );
+        tap(&mut ui, 125., 199.);
+        tap(&mut ui, 345., 77.);
+        tap(&mut ui, 350., 161.);
+        ui.step();
+        for _ in 0..160 {
+            ui.step();
+        }
+        let after = ui.drill.as_ref().unwrap().medical_telemetry();
+        assert_eq!(after[28], safe[28] - 1., "care completes behind cover");
+        assert_eq!(after[7 + priority], 0.);
+        assert!(after[23] <= safe[23], "bandage must not restore lost blood");
+        ui.frame(true);
+        tap(&mut ui, 384., 199.);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
+    }
+
+    #[test]
+    fn repeated_safe_area_reentry_has_no_old_inputs_or_active_enemies_from_last_round() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        let contract = ui.readout;
+        for round in 0..24 {
+            // Common short widescreen, tall widescreen, and an asymmetric notch.
+            let safe = [[0, 0, 960, 540], [124, 12, 1932, 891], [8, 0, 1272, 688]][round % 3];
+            let tap_safe = |ui: &mut AppUi, local| {
+                let (w, h) = ui.frame_size();
+                let v = Viewport::fit_canvas(safe, w, h).unwrap();
+                for pressed in [true, false] {
+                    ui.pointer_edge(2, physical(v, local), pressed, Some(v), true);
+                }
+            };
+            tap_safe(&mut ui, [433., 30.]);
+            assert!(ui.step().shot);
+            assert_eq!(ui.drill.as_ref().unwrap().ammo().0, 29);
+            ui.frame(true);
+            tap_safe(&mut ui, [384., 199.]);
+            assert!(ui.drill.is_none());
+            tap_safe(&mut ui, [229., 202.]);
+            assert_eq!(ui.drill.as_ref().unwrap().hostile_count(), 4);
+            assert!(!ui.step().shot);
+            assert_eq!(ui.drill.as_ref().unwrap().ammo().0, 30);
+            assert_eq!(ui.readout, contract);
+        }
+    }
+
+    #[test]
+    fn lights_and_ads_use_live_raster_and_keep_authoritative_aim() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        ui.frame(true);
+        let baseline = ui.pixels.clone();
+        let aim = ui.drill.as_ref().unwrap().view().yaw;
+        tap(&mut ui, 446., 84.);
+        ui.step();
+        assert!(ui.drill.as_ref().unwrap().flashlight());
+        ui.frame(true);
+        assert!(baseline != ui.pixels);
+        tap(&mut ui, 374., 117.);
+        for _ in 0..15 {
+            ui.step();
+        }
+        assert_eq!(ui.drill.as_ref().unwrap().sight(), 1.);
+        assert_eq!(ui.drill.as_ref().unwrap().view().yaw, aim);
+        ui.frame(true);
+        let ads_frame = ui.pixels.clone();
+        tap(&mut ui, 435., 32.);
+        assert!(ui.step().shot);
+        tap(&mut ui, 387., 22.);
+        for _ in 0..10 {
+            ui.step();
+        }
+        assert_eq!(ui.drill.as_ref().unwrap().sight(), 0.);
+        ui.frame(true);
+        assert!(ads_frame != ui.pixels);
+    }
+
+    #[test]
+    fn full_quality_photo_captures_the_scene_without_advancing_simulation() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        ui.frame(true);
+        let elapsed = ui.drill.as_ref().unwrap().elapsed();
+        let hud = ui.pixels.clone();
+        let still = ui.clean_photo();
+        assert_eq!(still.len(), 1280 * 576);
+        assert!(still.iter().all(|p| p[3] == 255));
+        assert!(still.iter().any(|p| p[0] > 65));
+        assert_eq!(ui.drill.as_ref().unwrap().elapsed(), elapsed);
+        assert_eq!(ui.pixels, hud);
+    }
+
+    #[test]
+    fn focus_cancel_and_portrait_gate_never_leak_a_trigger() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        edge(&mut ui, 1, [437., 29.], true);
+        edge(&mut ui, 2, [61., 162.], true);
+        move_touch(&mut ui, 2, [61., 131.]);
+        assert!(ui.step().shot);
+        let ammo = ui.drill.as_ref().unwrap().ammo();
+        ui.cancel();
+        for _ in 0..25 {
+            assert!(!ui.step().shot);
+        }
+        assert_eq!(ui.drill.as_ref().unwrap().ammo(), ammo);
+        let v = Viewport::fit_canvas([16, 24, 355, 660], hud::WIDTH, hud::HEIGHT).unwrap();
+        let fire = physical(v, [437., 29.]);
+        ui.pointer_edge(1, fire, true, Some(v), false);
+        ui.pointer_edge(1, fire, false, Some(v), false);
+        assert!(!ui.step().shot);
+        ui.frame(false);
+        let exit = physical(v, [384., 199.]);
+        ui.pointer_edge(2, exit, true, Some(v), false);
+        ui.pointer_edge(2, exit, false, Some(v), false);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
     }
 }

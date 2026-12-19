@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+device-smoke = []
+
 [lib]
 crate-type = ["cdylib"]
 
@@ -16,6 +19,12 @@ wolf-engine = {path = "../wolf-engine"}
 android-activity = {version = "0.6", features = ["native-activity"]}
 log = "0.4"
 android_logger = "0.14"
+jni = "0.22"
+png = "0.17"
+
+[dev-dependencies]
+company-game = {path = "../company-game"}
+company-ui = {path = "../company-ui"}
 
 [package.metadata.android]
 package = "com.wolfcody.deathiscompanyproperty"

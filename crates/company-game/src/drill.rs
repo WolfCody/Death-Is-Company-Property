@@ -37,6 +37,8 @@ pub struct DrillInput {
     pub jump: bool,
     /// Donor medical action encoding: 1 + kit * 7 + zone, -1 cancels.
     pub treatment: i32,
+    pub ads: bool,
+    pub light: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,9 +85,12 @@ pub struct Drill {
     player: Operator,
     squad: Squad,
     jump_height: f32,
+    care_interrupt_left: f32,
     vertical_speed: f32,
     yaw: f32,
     pitch: f32,
+    sight: f32,
+    light: bool,
     lean: f32,
     weapon: WeaponState,
     weapon_frame: WeaponFrame,
@@ -113,9 +118,12 @@ impl Default for Drill {
             player: Operator::new(1, SPAWN, false),
             squad: Squad::default(),
             jump_height: 0.,
+            care_interrupt_left: 0.,
             vertical_speed: 0.,
             yaw: 0.0,
             pitch: 0.0,
+            sight: 0.,
+            light: false,
             lean: 0.0,
             weapon: WeaponState::new(AK102_GAMEPLAY_PROFILE, 30, u16::MAX)
                 .expect("valid GuNTest WF516 profile"),
@@ -141,6 +149,7 @@ impl Drill {
             return;
         }
         let dt = dt.min(0.05);
+        self.care_interrupt_left = (self.care_interrupt_left - dt).max(0.);
         self.visual_bolt_left = (self.visual_bolt_left - dt).max(0.0);
         for trace in &mut self.traces {
             if let Some(t) = trace {
@@ -154,7 +163,11 @@ impl Drill {
             return;
         }
         if input.treatment == -1 || (!self.squad.cleared && !self.weapon.is_reloading()) {
+            let already_treating = self.squad.patient.treating();
             self.squad.patient.request(input.treatment);
+            if !already_treating && self.squad.patient.treating() {
+                self.care_interrupt_left = 0.;
+            }
         }
         let t = self.squad.time;
         let tremor = self.squad.patient.tremor();
@@ -204,7 +217,8 @@ impl Drill {
         let take = axis(input.lean) * LEAN_MAX;
         self.lean += (take - self.lean).clamp(-2.8 * dt, 2.8 * dt);
 
-        let busy = self.squad.patient.treating();
+        let busy = self.squad.patient.treating() || self.squad.cleared;
+        self.light = input.light;
         let old = self.weapon_frame.reload_progress;
         if input.reload && !busy && self.weapon.start_reload().is_ok() {
             self.audio.reload |= 1;
@@ -218,6 +232,8 @@ impl Drill {
                 },
             )
             .expect("fixed dt is finite and positive");
+        let aiming = input.ads && !sprint && !busy && !self.weapon_frame.reloading;
+        self.sight = (self.sight + dt * if aiming { 5. } else { -7.5 }).clamp(0., 1.);
         let progress = self.weapon_frame.reload_progress;
         if old < 0.52 && progress >= 0.52 {
             self.audio.reload |= 2;
@@ -248,8 +264,24 @@ impl Drill {
         };
         self.squad.aim_offset = self.eye().0 - self.player.position;
         let reports = self.squad.reports;
+        let care_stock = self
+            .squad
+            .patient
+            .treating()
+            .then(|| self.total_care_stock());
         self.squad
             .tick(dt, self.player.position, speed, sprint, sound);
+        // At the donor's injury interruption no kit is consumed. A manual
+        // cancel occurs before this tick; completion spends exactly one kit.
+        if let Some(stock) = care_stock {
+            if !self.squad.patient.treating()
+                && !self.squad.cleared
+                && self.health() > 0
+                && stock == self.total_care_stock()
+            {
+                self.care_interrupt_left = 1.6;
+            }
+        }
         if reports != self.squad.reports {
             let offset = self.squad.fire_origin - self.player.position;
             let distance = offset.length();
@@ -313,6 +345,17 @@ impl Drill {
         out
     }
 
+    fn total_care_stock(&self) -> u16 {
+        self.medical_telemetry()[28..31]
+            .iter()
+            .map(|n| *n as u16)
+            .sum()
+    }
+
+    pub fn care_interrupted(&self) -> bool {
+        self.care_interrupt_left > 0.
+    }
+
     pub fn medical_monitor(&self) -> [f32; 4] {
         self.squad.patient.monitor()
     }
@@ -336,6 +379,28 @@ impl Drill {
         } else {
             0.
         }
+    }
+
+    pub fn sight(&self) -> f32 {
+        self.sight
+    }
+
+    pub fn flashlight(&self) -> bool {
+        self.light
+    }
+
+    pub fn nearest_hostile(&self) -> Option<(f32, u16)> {
+        let eye = self.eye().0;
+        self.squad
+            .team
+            .iter()
+            .filter(|a| a.health > 0)
+            .map(|a| ((a.eye() - eye).length(), a.health))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    pub fn kills(&self) -> u8 {
+        self.squad.team.len() as u8 - self.hostile_count()
     }
 
     pub fn weapon_warnings(&self) -> (bool, bool) {
@@ -425,7 +490,7 @@ impl Drill {
         let socket = wolf_engine::wf516::mesh()
             .map(|m| m.muzzle_socket)
             .unwrap_or([2.5856, 0.0, 0.0]);
-        let local = Wf516Rig::new(self.weapon_motion(), view.roll).point(socket);
+        let local = Wf516Rig::with_sight(self.weapon_motion(), view.roll, self.sight).point(socket);
         let (sp, cp) = view.pitch.sin_cos();
         let (sr, cr) = view.roll.sin_cos();
         let side = local[0] * cr - local[1] * sr;
@@ -813,6 +878,41 @@ mod tests {
         d.squad.team[0].health = 0;
         run(&mut d, DrillInput::default(), 20);
         assert!(d.status().1 && d.enemy_frames().all(|a| a.down > 0.));
+    }
+
+    #[test]
+    fn last_confirmed_hit_clears_the_range_and_disables_fire() {
+        let mut d = Drill::default();
+        // Last standing target in an unobstructed lane, with low HP.
+        d.squad.team[0].pos = Vec2::new(13.5, 4.5);
+        d.squad.team[0].health = 1;
+        for guard in &mut d.squad.team[1..] {
+            guard.health = 0;
+        }
+        d.step(
+            DrillInput {
+                fire: true,
+                ..Default::default()
+            },
+            1. / 60.,
+        );
+        assert!(d.take_audio().shot);
+        assert_eq!(d.hostile_count(), 0);
+        assert!(d.status().1 && !d.status().2);
+        assert!(d.traces().last().unwrap().struck_target);
+        let ammo = d.ammo();
+        for _ in 0..30 {
+            d.step(
+                DrillInput {
+                    fire: true,
+                    reload: true,
+                    ..Default::default()
+                },
+                1. / 60.,
+            );
+            assert!(!d.take_audio().shot);
+        }
+        assert_eq!(d.ammo(), ammo);
     }
 
     #[test]

@@ -4,7 +4,9 @@ use crate::dzek_preview::DzekAtlas;
 use wolf_engine::dzek_motion::{Offsets, Wf516Rig};
 use wolf_engine::wf516::{self, MeshTriangle};
 
-const NEAR: f32 = 0.12;
+const NEAR: f32 = 0.05;
+// Donor vertical FOV 72 degrees.
+const FOCAL_PER_HEIGHT: f32 = 0.688_190_94;
 type Vec3 = [f32; 3];
 
 #[derive(Clone, Copy, Default)]
@@ -13,6 +15,7 @@ pub struct Pose {
     pub bolt: f32,
     pub roll: f32,
     pub motion: Offsets,
+    pub sight: f32,
 }
 
 #[derive(Default)]
@@ -45,7 +48,7 @@ impl Foreground {
         let Some(pixels) = pixels.get_mut(..len) else {
             return false;
         };
-        if ![pose.reload, pose.bolt, pose.roll]
+        if ![pose.reload, pose.bolt, pose.roll, pose.sight]
             .into_iter()
             .all(f32::is_finite)
         {
@@ -70,7 +73,7 @@ impl Foreground {
         self.depth.resize(len, 0.0);
         self.depth.fill(0.0);
         let atlas = DzekAtlas::load().ok();
-        let rig = Wf516Rig::new(pose.motion, pose.roll);
+        let rig = Wf516Rig::with_sight(pose.motion, pose.roll, pose.sight);
         let transform = |point| rig.point(point);
         let mut raster = Raster {
             pixels,
@@ -103,7 +106,7 @@ impl Foreground {
         // full-screen flash. Render after the foreground to avoid hiding it.
         let muzzle = transform(mesh.muzzle_socket);
         if pose.bolt > 0.30 && muzzle[2] > NEAR {
-            let f = height as f32 * 0.84 / muzzle[2];
+            let f = height as f32 * FOCAL_PER_HEIGHT / muzzle[2];
             let x = width as f32 * 0.5 + muzzle[0] * f;
             let y = height as f32 * 0.5 - muzzle[1] * f;
             flash(
@@ -182,7 +185,7 @@ impl Raster<'_> {
     }
 
     fn triangle(&mut self, verts: [Vertex; 3], color: Vec3) {
-        let f = self.height as f32 * 0.84;
+        let f = self.height as f32 * FOCAL_PER_HEIGHT;
         let v = verts.map(|v| {
             let inv = v.p[2].recip();
             [
