@@ -205,7 +205,12 @@ impl Controls {
 
     pub fn up(&mut self, id: i32, point: [f32; 2]) {
         // Android can coalesce moves; include the release sample once.
-        if self.fingers.iter().flatten().any(|t| t.id == id && t.role == Role::Look) {
+        if self
+            .fingers
+            .iter()
+            .flatten()
+            .any(|t| t.id == id && t.role == Role::Look)
+        {
             self.moved(id, point);
         }
         if self.med_open {
@@ -907,6 +912,71 @@ pub fn inspection_overlay(pixels: &mut [Color], loaded: bool) {
             "MODEL UNAVAILABLE"
         },
         if loaded { MUTED } else { RED },
+    );
+}
+
+/// Portable scanner, shared by the software and GLES presentations.
+pub fn station_overlay(
+    pixels: &mut [Color],
+    controls: &Controls,
+    drill: &company_game::drill::Drill,
+) {
+    use company_game::drill::{
+        shift::{Action, ITEMS},
+        SPAWN,
+    };
+    use wolf_engine::guntest_map::{collision_grid, WIDTH as W};
+    let Some((pos, missing)) = drill.station() else {
+        return;
+    };
+    if controls.med_open || pixels.len() < WIDTH * HEIGHT {
+        return;
+    }
+    let mut p = Paint(pixels);
+    let panel = [12, 22, 26, 255];
+    p.fill(MODEL, panel);
+    let (key, line, color) = if drill.health() == 0 {
+        ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
+    } else {
+        match drill.action() {
+            Some(Action::Dock) => ("DOCK", format!("RETURN / {} CR", drill.cargo()), TEAL),
+            Some(Action::Take(i)) => (
+                "TAKE",
+                format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
+                AMBER,
+            ),
+            None => ("----", format!("BAG {} / FIND AMBER", drill.cargo()), MUTED),
+        }
+    };
+    p.text(MODEL.x + 7, MODEL.y + 9, key, color);
+    p.fill(super::rect(150, 176, 180, 11), panel);
+    p.text(240 - line.len() * 4, 178, &line, color);
+    p.fill(super::rect(106, 56, 56, 54), panel);
+    for (i, &wall) in collision_grid().iter().enumerate() {
+        if wall {
+            p.fill(super::rect(107 + i % W * 2, 57 + i / W * 2, 2, 2), MUTED);
+        }
+    }
+    let dot = |v: wolf_engine::Vec2| {
+        super::rect(106 + (2. * v.x) as usize, 56 + (2. * v.y) as usize, 3, 3)
+    };
+    p.fill(dot(SPAWN), TEAL);
+    for (i, v) in ITEMS.iter().enumerate() {
+        if missing & (1 << i) == 0 {
+            p.fill(dot(v.pos), AMBER);
+        }
+    }
+    let (s, c) = drill.view().yaw.sin_cos();
+    let marker = dot(pos);
+    p.fill(marker, WHITE);
+    p.fill(
+        super::rect(
+            (marker.x as f32 + 1. + s * 4.) as usize,
+            (marker.y as f32 + 1. + c * 4.) as usize,
+            2,
+            2,
+        ),
+        TEAL,
     );
 }
 

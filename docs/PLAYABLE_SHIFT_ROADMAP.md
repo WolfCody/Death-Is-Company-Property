@@ -1,8 +1,8 @@
 # Playable shift roadmap
 
-This document is the continuation contract for the first real Company shift. It separates the completed GuNTest renderer/input prototype from the still-unimplemented campaign gameplay, so a successful APK build is never mistaken for a playable contract.
+Contract 001 now reuses the 3D simulation with a separate in-memory manifest and payroll. See [the route](SHIFT_001_RU.md) and [controls](../README.md). The sequence below records the original acceptance plan. The scanner stands in for physical props. A dedicated station mesh, durable saves and narrative consequences remain open.
 
-## Current verified baseline
+## Historical baseline
 
 The merged milestones through PR #9 provide:
 

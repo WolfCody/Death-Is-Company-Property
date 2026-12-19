@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Stand-alone GuNTest reproduction; never edits a salvage contract.
+//! Shared 3D simulation. Only a shift launched from payroll has a manifest.
+#[path = "shift.rs"]
+pub mod shift;
 pub use crate::drill_squad::Agent as EnemyFrame;
 #[cfg(test)]
 use crate::drill_squad::SPAWNS;
@@ -84,6 +86,7 @@ pub struct DrillView {
 
 #[derive(Clone, Debug)]
 pub struct Drill {
+    shift: Option<shift::Manifest>,
     arena: Arena,
     player: Operator,
     squad: Squad,
@@ -122,6 +125,7 @@ impl Default for Drill {
         }
         Self {
             arena,
+            shift: None,
             player: Operator::new(1, SPAWN, false),
             squad: Squad::default(),
             jump_height: 0.,
