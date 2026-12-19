@@ -2,10 +2,16 @@
 //! CPU perspective renderer for the isolated GuNTest arena.
 //! Renders the original Dungeon map geometry through Company's own rasterizer.
 use wolf_engine::guntest_map;
+#[path = "guntest_rig.rs"]
+mod guntest_rig;
+pub use guntest_rig::EnemyPose;
+#[path = "guntest_light.rs"]
+mod guntest_light;
+pub use guntest_light::ArenaLighting;
 type V3 = [f32; 3];
 type Color = [u8; 4];
 
-const NEAR: f32 = 0.06;
+const NEAR: f32 = 0.05;
 const VOID: Color = [11, 15, 19, 255];
 const TARGET: Color = [202, 144, 63, 255];
 
@@ -37,6 +43,7 @@ fn lerp(a: V3, b: V3, t: f32) -> V3 {
 #[derive(Default)]
 pub struct SceneRenderer {
     depth: Vec<f32>,
+    post_scratch: Vec<Color>,
 }
 
 impl SceneRenderer {
@@ -50,6 +57,75 @@ impl SceneRenderer {
         height: usize,
         camera: Camera,
         targets: &[(f32, f32, bool)],
+    ) {
+        self.render_with(
+            pixels,
+            width,
+            height,
+            camera,
+            ArenaLighting::default(),
+            |view| {
+                Self::draw_debug_targets(view, targets);
+            },
+        );
+    }
+
+    /// Draw source-faithful animated GuNTest fighters with the same arena depth.
+    pub fn render_fighters(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        fighters: impl IntoIterator<Item = EnemyPose>,
+    ) {
+        self.render_fighters_lit(
+            pixels,
+            width,
+            height,
+            camera,
+            ArenaLighting::default(),
+            fighters,
+        );
+    }
+
+    /// Draw the scene with player-carried lights as well as stationary fixtures.
+    pub fn render_fighters_lit(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        lighting: ArenaLighting,
+        fighters: impl IntoIterator<Item = EnemyPose>,
+    ) {
+        self.render_with(pixels, width, height, camera, lighting, |view| {
+            for (id, pose) in fighters.into_iter().take(4).enumerate() {
+                guntest_rig::emit(id, pose, true, |p, mut color| {
+                    let tagged = color == [251, 72, 40, 255] || color == [255, 191, 102, 255];
+                    color[3] = guntest_light::material(
+                        guntest_light::normal(p),
+                        if tagged { 0.641 } else { 0.646 },
+                    );
+                    view.polygon(p, color);
+                });
+            }
+        });
+    }
+
+    /// Post-process the complete 3D layer before composing the HUD.
+    pub fn bodycam(&mut self, pixels: &mut [Color], width: usize, height: usize, time: f32) {
+        guntest_light::bodycam(pixels, &mut self.post_scratch, width, height, time);
+    }
+
+    fn render_with(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        lighting: ArenaLighting,
+        draw: impl FnOnce(&mut Raster<'_>),
     ) {
         let Some(len) = width.checked_mul(height) else {
             return;
@@ -78,12 +154,25 @@ impl SceneRenderer {
         let mut view = Raster::new(pixels, &mut self.depth, width, height, camera);
 
         for face in guntest_map::faces() {
-            let [r, g, b, _material] = face.color;
-            view.quad(
-                face.corners,
-                [r, g, b, 1.0].map(|c| (c * 255.0).round() as u8),
-            );
+            let [r, g, b, material] = face.color;
+            let [a, b0, c, d] = face.corners;
+            let n = guntest_light::normal([a, b0, c]);
+            // The donor packs stencil triangles as quads with one duplicated
+            // corner. After correcting winding, the *first* tri can be empty.
+            let normal = if dot(n, n) < 1e-12 {
+                guntest_light::normal([a, c, d])
+            } else {
+                n
+            };
+            let tag = guntest_light::material(normal, material);
+            let [r, g, b] = [r, g, b].map(|v| (v * 255.).round() as u8);
+            view.quad(face.corners, [r, g, b, tag]);
         }
+        draw(&mut view);
+        view.shade_materials(lighting);
+    }
+
+    fn draw_debug_targets(view: &mut Raster<'_>, targets: &[(f32, f32, bool)]) {
         for &(x, y, alive) in targets {
             if !alive
                 || !x.is_finite()
@@ -217,11 +306,41 @@ impl<'a> Raster<'a> {
             depth,
             width,
             height,
-            focal: height as f32 * 0.84,
+            focal: height as f32 * 0.688_190_94,
             origin: [camera.x, camera.y, camera.z],
             right: std::array::from_fn(|i| r[i] * cr + u[i] * sr),
             up: std::array::from_fn(|i| u[i] * cr - r[i] * sr),
             forward: [cp * sy, cp * cy, sp],
+        }
+    }
+
+    fn shade_materials(&mut self, lighting: ArenaLighting) {
+        let width = self.width;
+        let start_x = 0.5 - width as f32 * 0.5;
+        let start_y = self.height as f32 * 0.5 - 0.5;
+        let invf = self.focal.recip();
+        let x_step = self.right.map(|c| c * invf);
+        for (y, row) in self.pixels.chunks_exact_mut(width).enumerate() {
+            let vy = (start_y - y as f32) * invf;
+            let mut ray: V3 = std::array::from_fn(|i| {
+                self.forward[i] + self.right[i] * start_x * invf + self.up[i] * vy
+            });
+            for (pixel, invz) in row.iter_mut().zip(&self.depth[y * width..(y + 1) * width]) {
+                if pixel[3] < 255 {
+                    let z = invz.recip();
+                    let at = std::array::from_fn(|i| self.origin[i] + ray[i] * z);
+                    *pixel = guntest_light::shade(
+                        *pixel,
+                        at,
+                        self.origin,
+                        ray,
+                        self.forward,
+                        z,
+                        lighting,
+                    );
+                }
+                ray = std::array::from_fn(|i| ray[i] + x_step[i]);
+            }
         }
     }
 
@@ -303,6 +422,10 @@ impl<'a> Raster<'a> {
     }
 
     fn quad(&mut self, points: [V3; 4], color: Color) {
+        self.polygon(points, color);
+    }
+
+    fn polygon<const N: usize>(&mut self, points: [V3; N], color: Color) {
         let view = points.map(|p| self.view(p));
         // Trivial rejection in view-space avoids raster setup for cells that
         // are fully offscreen, without dropping partially visible polygons.
@@ -320,7 +443,7 @@ impl<'a> Raster<'a> {
         // Clip a convex quad against the camera near plane *before* divide.
         let mut clipped = [[0.; 3]; 5];
         let mut len = 0;
-        let mut prev = view[3];
+        let mut prev = view[N - 1];
         for p in view {
             let previous_inside = prev[2] >= NEAR;
             let inside = p[2] >= NEAR;
@@ -342,9 +465,13 @@ impl<'a> Raster<'a> {
         if len < 3 {
             return;
         }
-        let fog = ((view.iter().map(|p| p[2]).sum::<f32>() * 0.25 - 2.) / 22.).clamp(0., 0.82);
-        let color =
-            std::array::from_fn(|i| (color[i] as f32 * (1. - fog) + VOID[i] as f32 * fog) as u8);
+        let color = if color[3] == 255 {
+            let fog =
+                ((view.iter().map(|p| p[2]).sum::<f32>() / N as f32 - 2.) / 22.).clamp(0., 0.82);
+            std::array::from_fn(|i| (color[i] as f32 * (1. - fog) + VOID[i] as f32 * fog) as u8)
+        } else {
+            color
+        };
         let vertices = clipped.map(|p| self.project(p));
         for i in 1..len - 1 {
             self.triangle([vertices[0], vertices[i], vertices[i + 1]], color);
@@ -446,6 +573,35 @@ mod tests {
         trace.to = [9.9, 4.7, 1.4];
         renderer.traces(&mut frame, 160, 96, view, &[trace]);
         assert_ne!(frame, original);
+    }
+
+    #[test]
+    fn world_depth_hides_animated_fighter_behind_cover() {
+        let mut render = SceneRenderer::default();
+        let mut pixels = vec![VOID; 160 * 96];
+        let cam = camera();
+        render.render_fighters(&mut pixels, 160, 96, cam, []);
+        let no_fighters = pixels.clone();
+        let mut pose = EnemyPose {
+            pos: [12.5, 4.5],
+            face: [-1., 0.],
+            lean: 0.12,
+            stride: 1.2,
+            flash: 0.,
+            reload: 0.,
+            plates: [20., 32.],
+            down: 0.,
+        };
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_eq!(pixels, no_fighters);
+        pose.pos[0] = 8.9;
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_ne!(pixels, no_fighters);
+        let upright = pixels.clone();
+        pose.down = 1.;
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_ne!(pixels, upright);
+        assert_ne!(pixels, no_fighters);
     }
 
     #[test]

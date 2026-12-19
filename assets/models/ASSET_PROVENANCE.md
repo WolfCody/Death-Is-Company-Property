@@ -60,3 +60,33 @@ The first playable shift selects only:
 The other six paid operator appearances remain available as optional meshes but are not spawned or loaded automatically. Makarov PM, Desert Eagle and F1 OBJ files remain preserved as owner-approved source assets; they are not part of the first contract loadout. Do not port or bundle additional Dungeon models into the active runtime until a concrete gameplay need exists.
 
 All model implementations used by the new project must target Wolf Engine types and renderer contracts; old Dungeon renderer buffers, campaign systems and UI bridges are not runtime dependencies.
+
+## GuNTest arena fighters
+
+Company's four GuNTest fighters come from the procedural **GunRig**
+in `core/src/main/java/com/shatteredpixel/shatteredpixeldungeon/scenes/FpsGpuRenderer.java`
+at Dungeon commit `7402c2765ee36a6e818036cf6988bef1a57642b3` (workflow
+`50536582054`, GPL-3.0-or-later). Their complete solid mesh is ported to
+`crates/company-ui/src/guntest_rig.rs`: four original uniform palettes,
+beveled armor and cloth, helmets, visors, packs, identifying marks, and
+the original 3D rifle carried by this rig. The pose consumes the original
+position, facing, lean, stride, reload, flash, armor and knockdown state.
+No Java, Shattered sprites, placeholder meshes or new art are needed.
+Textures and the separately archived AK-102 OBJ were not used by Dungeon's
+original GunRig. Company's own perspective rasterizer supplies depth and
+approximate lighting rather than byte-identical donor GLES shader output.
+
+### Graphite AK-102 attachment
+
+The explicit GuNTest visual attachment uses the preserved
+`rust/crates/dungeon-render/assets/models/ak102/ak102_v2.obj` and
+`ak102_v2.mtl` from Dungeon `7402c2765`, introduced in
+`3afbd8e8fbd5425d9bb7019cb491ec99896de3a4`. The donor's source ZIP
+contains these files and an image preview only, with no separate terms
+or attribution. No preview or archive is bundled here. This is the
+1,704-triangle graphite asset, **not** WF516 (which the donor's live
+first-person AK slot serves). Company caches the indexed mesh, keeps
+original diffuse materials and fits it to the original GuNTest enemy
+grip and flash sockets. The original procedural GunRig rifle remains
+the fallback. This is a cosmetic 3D attachment only: gameplay, audio,
+player equipment and simulation remain unaffected.

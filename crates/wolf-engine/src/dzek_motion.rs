@@ -217,10 +217,26 @@ pub struct Wf516Rig {
 }
 impl Wf516Rig {
     pub fn new(m: Offsets, roll: f32) -> Self {
-        let origin = [0.32 + m.lateral, -0.384 + m.vertical, 1.04 - m.rearward];
-        let forward = normalize([-origin[0], -origin[1], 30.0 - origin[2]]);
-        let (sy, cy) = m.yaw.sin_cos();
-        let (sp, cp) = m.pitch.sin_cos();
+        Self::with_sight(m, roll, 0.)
+    }
+
+    pub fn with_sight(m: Offsets, roll: f32, sight: f32) -> Self {
+        // Dungeon WF516 shoulder transform: lens height from the original
+        // model, original 0.43 m shoulder offset and smoothstep blend.
+        let sight = sight.clamp(0., 1.);
+        let sight = sight * sight * (3. - 2. * sight);
+        let free = 1. - sight;
+        let hip = [0.32 + m.lateral, -0.384 + m.vertical, 1.04 - m.rearward];
+        let shoulder = [
+            0.,
+            -0.78 * (277. - 149.) * 0.00256,
+            0.43 - m.rearward * 0.32,
+        ];
+        let origin = std::array::from_fn(|i| hip[i] * free + shoulder[i] * sight);
+        let bore = normalize([-origin[0], -origin[1], 30.0 - origin[2]]);
+        let forward = [bore[0] * free, bore[1] * free, bore[2] * free + sight];
+        let (sy, cy) = (m.yaw * free).sin_cos();
+        let (sp, cp) = (m.pitch * free).sin_cos();
         let turned = [
             forward[0] * cy + forward[2] * sy,
             forward[1],
@@ -235,10 +251,10 @@ impl Wf516Rig {
             (if i == 1 { 1.0 } else { 0.0 }) - x[i] * x[1]
         }));
         let side = cross(up, x);
-        let (sr, cr) = m.roll.sin_cos();
+        let (sr, cr) = (m.roll * free).sin_cos();
         let y = std::array::from_fn(|i| up[i] * cr + side[i] * sr);
         let z = cross(y, x);
-        let (sin, cos) = (roll * 0.55).sin_cos();
+        let (sin, cos) = (roll * 0.55 * free).sin_cos();
         Self {
             origin,
             x,
@@ -263,6 +279,23 @@ impl Wf516Rig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fully_shouldered_original_sight_is_aligned_and_ignores_angular_lag() {
+        let lens = [0.35, (277. - 149.) * 0.00256, 0.];
+        let m = Offsets {
+            yaw: 0.12,
+            pitch: -0.1,
+            roll: 0.03,
+            lateral: 0.04,
+            vertical: 0.02,
+            rearward: 0.03,
+        };
+        let ads = Wf516Rig::with_sight(m, 0.1, 1.).point(lens);
+        assert!(ads[0].abs() < 1e-6 && ads[1].abs() < 1e-6);
+        assert!(ads[2] > 0.43);
+        assert!(Wf516Rig::new(m, 0.1).point(lens)[0] > 0.2);
+    }
     #[test]
     fn momentum_builds_brakes_and_loses_wall_normal() {
         let mut b = Body::default();
