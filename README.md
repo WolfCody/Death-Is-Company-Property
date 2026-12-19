@@ -10,7 +10,7 @@ A Rust-first tactical scavenging FPS / space horror game powered by Wolf Engine.
 - Standalone Rust workspace; no Dungeon campaign or legacy Java HUD.
 - Wolf Engine simulation: arena grid, line-of-sight, operator state, weapon magazine/reload and body-part trauma.
 - First contract loop: salvage pickup, extraction and corporate debt on redeployment.
-- Android NativeActivity entry point is Rust-only through `android-activity`.
+- Original Rust corporate terminal: contract briefing and a suit check on Android.
 - GitHub Actions checks formatting, tests and Clippy, and attempts an ARM64 APK build.
 
 ## Host build
@@ -27,6 +27,8 @@ cargo install cargo-apk
 cargo apk build --package company-android --target aarch64-linux-android --release
 ```
 
-**Milestone status:** this is the simulation foundation and Android boot shell. A visible, controllable 3D station renderer, camera, combat presentation and touch HUD are not implemented yet. The CI APK must not be mistaken for a playable FPS until those systems are built and tested on a device.
+**Milestone status:** Android opens the interactive preflight terminal, not a playable 3D shift. The station renderer, camera and combat controls are not connected yet.
+
+Preview the actual Rust UI on a host with `cargo run -q -p company-ui --example preview > company-terminal.ppm`.
 
 See [architecture](docs/ARCHITECTURE.md).

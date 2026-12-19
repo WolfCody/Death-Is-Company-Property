@@ -6,6 +6,7 @@ Gameplay, simulation, rendering, UI and platform entry points belong to Rust cra
 ## Workspace
 - wolf-engine: deterministic math, arena collision, operators, weapons and injuries.
 - company-game: contracts, salvage, extraction, redeployment and corporate debt.
+- company-ui: layout, touch navigation and pixel rendering for the original preflight terminal.
 - company-android: minimal Android NativeActivity entry point.
 
 ## First vertical slice
@@ -16,3 +17,5 @@ The GuNTest source is GPL-3.0-or-later. Port only isolated Rust systems after re
 
 ## Rendering
 The first commit establishes simulation and Android NativeActivity packaging. The next milestone is the Rust-owned 3D renderer and touch HUD; an Android APK that boots is not considered a playable 3D build until arena geometry, camera, input and combat are rendered and exercised on device.
+
+The preflight suit check reads the contract's actual health, salvage, debt and soup price without advancing the simulation. Android redraws the software surface on input or lifecycle changes, not every frame. The terminal surface is separate from the future station renderer and does not implement a second gameplay mode.
