@@ -19,4 +19,4 @@ pub fn cast(arena:&Arena,origin:Vec2,direction:Vec2,max_distance:f32)->Option<Ra
  }
  None
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn ray_hits_station_wall(){let a=Arena::default();let h=cast(&a,Vec2::new(13.5,12.5),Vec2::new(0.0,-1.0),20.0).unwrap();assert_eq!(h.cell,CellKind::Wall);assert!(h.distance>0.0);}#[test]fn unobstructed_ray_can_reach_salvage_tile(){let a=Arena::default();let h=cast(&a,Vec2::new(2.5,3.5),Vec2::new(1.0,0.0),8.0).unwrap();assert_eq!(h.cell,CellKind::Salvage);}}
+#[cfg(test)]mod tests{use super::*;#[test]fn ray_hits_station_wall(){let a=Arena::default();let h=cast(&a,Vec2::new(15.5,6.5),Vec2::new(1.0,0.0),20.0).unwrap();assert_eq!(h.cell,CellKind::Wall);assert!(h.distance>0.0);}#[test]fn unobstructed_ray_can_reach_salvage_tile(){let a=Arena::default();let h=cast(&a,Vec2::new(2.5,3.5),Vec2::new(1.0,0.0),8.0).unwrap();assert_eq!(h.cell,CellKind::Salvage);}}
