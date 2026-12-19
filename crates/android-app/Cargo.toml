@@ -1,0 +1,24 @@
+[package]
+name = "company-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+company-game = {path = "../company-game"}
+wolf-engine = {path = "../wolf-engine"}
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = {version = "0.6", features = ["native-activity"]}
+log = "0.4"
+android_logger = "0.14"
+
+[package.metadata.android]
+package = "com.wolfcody.deathiscompanyproperty"
+label = "Death Is Company Property"
+min_sdk_version = 26
+target_sdk_version = 35
+build_targets = ["aarch64-linux-android"]
