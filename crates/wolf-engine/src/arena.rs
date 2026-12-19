@@ -20,7 +20,7 @@ impl Arena {
  pub fn cell(&self,x:i32,y:i32)->Cell {if x<0||y<0||x>=WIDTH as i32||y>=HEIGHT as i32 {Cell::Wall}else{self.cells[y as usize*WIDTH+x as usize]}}
  pub fn set(&mut self,x:usize,y:usize,c:Cell){if x<WIDTH&&y<HEIGHT{self.cells[y*WIDTH+x]=c;}}
  pub fn walkable(&self,p:Vec2)->bool {!matches!(self.cell(p.x.floor() as i32,p.y.floor() as i32),Cell::Wall|Cell::Void)}
- pub fn line_clear(&self,a:Vec2,b:Vec2)->bool {let d=b-a;let n=(d.length()*8.0).ceil() as usize;if n==0{return true}(1..n).all(|i|self.walkable(a+d*(i as f32/n as f32)))}
+ pub fn line_clear(&self,a:Vec2,b:Vec2)->bool {let d=b-a;let n=(d.length()*8.0).ceil() as usize;if n==0{return true;}(1..n).all(|i|self.walkable(a+d*(i as f32/n as f32)))}
  pub fn salvage_count(&self)->usize {self.cells.iter().filter(|&&c|c==Cell::Salvage).count()}
 }
 #[cfg(test)] mod tests {use super::*;#[test]fn arena_layout(){let a=Arena::default();assert_eq!(a.cell(13,2),Cell::Extraction);assert!(a.salvage_count()>=3);}#[test]fn walls_block_sight(){let a=Arena::default();assert!(!a.line_clear(Vec2::new(4.5,7.5),Vec2::new(8.5,7.5)));}}
