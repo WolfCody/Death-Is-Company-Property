@@ -90,6 +90,7 @@ pub struct Drill {
     pitch: f32,
     lean: f32,
     reload_remaining: f32,
+    visual_bolt_left: f32,
 }
 
 impl Default for Drill {
@@ -122,6 +123,7 @@ impl Default for Drill {
             pitch: 0.0,
             lean: 0.0,
             reload_remaining: 0.0,
+            visual_bolt_left: 0.0,
         }
     }
 }
@@ -132,6 +134,7 @@ impl Drill {
             return;
         }
         let dt = dt.min(0.05);
+        self.visual_bolt_left = (self.visual_bolt_left - dt).max(0.0);
         let (view_x, view_y) = (finite(input.look_x), finite(input.look_y));
         self.yaw = (self.yaw + view_x.clamp(-1.0, 1.0)).rem_euclid(core::f32::consts::TAU);
         self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.38, 1.38);
@@ -155,6 +158,7 @@ impl Drill {
             self.reload_remaining = weapon.spec.reload_seconds;
         }
         if input.fire && weapon.fire() == FireResult::Fired {
+            self.visual_bolt_left = 0.050;
             self.fire();
         }
         let eye = self.eye().0;
@@ -209,6 +213,10 @@ impl Drill {
         } else {
             0.0
         }
+    }
+
+    pub fn bolt_progress(&self) -> f32 {
+        self.visual_bolt_left / 0.050
     }
 
     pub fn hostile_count(&self) -> u8 {

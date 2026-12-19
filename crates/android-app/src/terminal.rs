@@ -6,8 +6,10 @@ use android_activity::{
 };
 use company_game::drill::{Drill, DrillInput};
 use company_ui::{
-    hud::{self, Controls},
+    dzek_preview::{DzekPreview, PreviewError},
+    hud::{self, Controls, Inspector},
     test_scene::{Camera, SceneRenderer},
+    viewmodel::{Foreground, Pose},
     Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH,
 };
 use std::time::{Duration, Instant};
@@ -21,6 +23,9 @@ struct AppUi {
     controls: Controls,
     drill: Option<Drill>,
     scene: SceneRenderer,
+    foreground: Foreground,
+    inspect: Option<Inspector>,
+    dzek: Option<Result<DzekPreview, PreviewError>>,
     targets: Vec<(f32, f32, bool)>,
     pixels: Vec<[u8; 4]>,
     columns: Vec<Option<usize>>,
@@ -29,6 +34,10 @@ struct AppUi {
 impl AppUi {
     fn is_drill(&self) -> bool {
         self.terminal.screen() == Screen::Drill
+    }
+
+    fn is_live_drill(&self) -> bool {
+        self.is_drill() && self.inspect.is_none()
     }
 
     fn frame_size(&self) -> (usize, usize) {
@@ -42,9 +51,16 @@ impl AppUi {
     fn cancel(&mut self) {
         self.terminal.cancel();
         self.controls.cancel();
+        if let Some(inspect) = &mut self.inspect {
+            inspect.cancel();
+        }
     }
 
     fn back(&mut self) {
+        if self.inspect.take().is_some() {
+            self.controls.cancel();
+            return;
+        }
         if self.is_drill() {
             self.drill = None;
         }
@@ -59,8 +75,12 @@ impl AppUi {
                 MotionAction::Move if self.is_drill() => {
                     if let Some(v) = viewport {
                         for p in motion.pointers() {
-                            self.controls
-                                .moved(p.pointer_id(), v.local_xy(p.x(), p.y()));
+                            let point = v.local_xy(p.x(), p.y());
+                            if let Some(inspect) = &mut self.inspect {
+                                inspect.moved(p.pointer_id(), point);
+                            } else {
+                                self.controls.moved(p.pointer_id(), point);
+                            }
                         }
                     }
                 }
@@ -79,13 +99,24 @@ impl AppUi {
                         if self.is_drill() {
                             let point =
                                 viewport.map_or([f32::NAN; 2], |v| v.local_xy(p.x(), p.y()));
-                            if is_down {
-                                self.controls.down(id, point);
+                            if let Some(inspect) = &mut self.inspect {
+                                if is_down {
+                                    inspect.down(id, point);
+                                } else if inspect.up(id, point) {
+                                    self.back();
+                                }
                             } else {
-                                self.controls.up(id, point);
-                            }
-                            if self.controls.take_exit() {
-                                self.back();
+                                if is_down {
+                                    self.controls.down(id, point);
+                                } else {
+                                    self.controls.up(id, point);
+                                }
+                                if self.controls.take_exit() {
+                                    self.back();
+                                } else if self.controls.take_model() {
+                                    self.controls.cancel();
+                                    self.inspect = Some(Inspector::default());
+                                }
                             }
                         } else {
                             let point = viewport.and_then(|v| v.logical(p.x(), p.y()));
@@ -134,6 +165,16 @@ impl AppUi {
     }
 
     fn frame(&mut self, landscape: bool) {
+        if let Some(inspect) = &self.inspect {
+            let dzek = self.dzek.get_or_insert_with(DzekPreview::new);
+            if let Ok(model) = dzek {
+                model.render(&mut self.pixels, hud::WIDTH, hud::HEIGHT, inspect.yaw);
+            } else {
+                self.pixels.fill([11, 14, 16, 255]);
+            }
+            hud::inspection_overlay(&mut self.pixels, dzek.is_ok());
+            return;
+        }
         if let Some(drill) = &self.drill {
             if !landscape {
                 hud::rotate_notice(&mut self.pixels);
@@ -161,6 +202,16 @@ impl AppUi {
                     )
                 },
                 &self.targets,
+            );
+            self.foreground.render(
+                &mut self.pixels,
+                hud::WIDTH,
+                hud::HEIGHT,
+                Pose {
+                    reload: drill.reload_progress(),
+                    bolt: drill.bolt_progress(),
+                    roll: view.roll,
+                },
             );
             let (loaded, reserve) = drill.ammo();
             hud::overlay(
@@ -194,6 +245,9 @@ pub fn run(app: AndroidApp) {
         drill: None,
         controls: Controls::default(),
         scene: SceneRenderer::default(),
+        foreground: Foreground::default(),
+        inspect: None,
+        dzek: None,
         targets: Vec::with_capacity(4),
         columns: Vec::new(),
         pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
@@ -209,7 +263,7 @@ pub fn run(app: AndroidApp) {
     while running {
         let active = resumed
             && focused
-            && ui.is_drill()
+            && ui.is_live_drill()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
         app.poll_events(
             active.then_some(Duration::from_millis(8)),
@@ -278,8 +332,11 @@ pub fn run(app: AndroidApp) {
                         ui.frame_size(),
                     )
                 });
+                let live_before = ui.is_live_drill();
                 let status = ui.route(event, view);
-                if !active && matches!(status, InputStatus::Handled) {
+                if matches!(status, InputStatus::Handled)
+                    && (!active || live_before != ui.is_live_drill())
+                {
                     redraw = true;
                 }
                 status
@@ -288,7 +345,7 @@ pub fn run(app: AndroidApp) {
         let now = Instant::now();
         let active_now = resumed
             && focused
-            && ui.is_drill()
+            && ui.is_live_drill()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
         if active && active_now {
             accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
