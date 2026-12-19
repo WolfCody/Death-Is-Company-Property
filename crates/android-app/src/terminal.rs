@@ -320,6 +320,10 @@ impl AppUi {
                 },
                 TICK.as_secs_f32(),
             );
+            #[cfg(all(target_os = "android", feature = "device-smoke"))]
+            if input.look_x != 0. {
+                log::warn!("COMPANY_SMOKE yaw {:.6}", drill.view().yaw);
+            }
             self.controls
                 .sync_medical(&drill.medical_telemetry(), input.treatment > 0);
             let (_, complete, failed) = drill.status();

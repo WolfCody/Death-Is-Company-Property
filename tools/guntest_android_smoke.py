@@ -25,17 +25,38 @@ def wait_log(pattern, start=0):
 
 
 def screen(name):
-    data = adb("exec-out", "screencap", "-p")
-    assert data.startswith(b"\x89PNG\r\n\x1a\n"), "no Android framebuffer"
-    (OUT / f"{name}.png").write_bytes(data)
-    width, height = struct.unpack(">II", data[16:24])
-    assert width > height, (width, height)
+    # On a cold boot SurfaceFlinger may still present the portrait boot
+    # surface when NativeActivity reports its first landscape viewport.
+    deadline = time.monotonic() + 12
+    while True:
+        data = adb("exec-out", "screencap", "-p")
+        assert data.startswith(b"\x89PNG\r\n\x1a\n"), "no Android framebuffer"
+        width, height = struct.unpack(">II", data[16:24])
+        if width > height or time.monotonic() >= deadline:
+            (OUT / f"{name}.png").write_bytes(data)
+            assert width > height, (width, height)
+            return
+        time.sleep(0.25)
 
 
 def tap(local_x, local_y, viewport):
     left, top, scale = map(float, viewport)
     x, y = round(left + local_x * scale), round(top + local_y * scale)
     adb("shell", "input", "tap", str(x), str(y))
+
+
+def check_turn(viewport, cursor):
+    left, top, scale = map(float, viewport)
+    x, y = round(left + 260 * scale), round(top + 95 * scale)
+    dx = round(66 * scale)
+    adb("shell", "input", "swipe", str(x), str(y), str(x + dx), str(y), "300")
+    # The quick drill starts at yaw 0, sensitivity 100%, with ADS off.
+    # A physical drag must reach the same angle even on a slow emulator.
+    for _ in range(50):
+        angle, cursor = wait_log(LOG + r" yaw ([0-9.]+)", cursor)
+        if abs(float(angle) - dx * 0.004) < 0.006:
+            return cursor
+    raise AssertionError(f"turn {angle}, expected {dx * 0.004}")
 
 
 view_pat = LOG + r" viewport (-?[.0-9]+) (-?[.0-9]+) ([.0-9]+)"
@@ -46,8 +67,9 @@ def on_panel(panel, start=0):
 
 
 wait_log("Company: OpenGL ES 3 active")
-terminal, cursor = on_panel("Terminal")
+on_panel("Terminal")
 screen("01-terminal")
+terminal, cursor = on_panel("Terminal")
 tap(285, 150, terminal)
 settings, cursor = on_panel("Settings", cursor)
 screen("01-settings")
@@ -56,6 +78,7 @@ tap(60, 202, settings)  # use the on-screen Back control on gesture-navigation d
 terminal, cursor = on_panel("Terminal", cursor)
 tap(105, 150, terminal)
 quick, cursor = on_panel("Drill", cursor)
+cursor = check_turn(quick, cursor)
 tap(384, 199, quick)
 terminal, cursor = on_panel("Terminal", cursor)
 tap(180, 203, terminal)
