@@ -26,11 +26,18 @@ def wait_log(pattern, start=0):
 
 
 def screen(name):
-    data = adb("exec-out", "screencap", "-p")
-    assert data.startswith(b"\x89PNG\r\n\x1a\n"), "no Android framebuffer"
-    (OUT / f"{name}.png").write_bytes(data)
-    width, height = struct.unpack(">II", data[16:24])
-    assert width > height, (width, height)
+    # Surface dimensions and the captured compositor can briefly disagree
+    # after the activity requests landscape. Still require a landscape PNG.
+    dimensions = None
+    for _ in range(30):
+        data = adb("exec-out", "screencap", "-p")
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+            dimensions = struct.unpack(">II", data[16:24])
+            if dimensions[0] > dimensions[1]:
+                (OUT / f"{name}.png").write_bytes(data)
+                return
+        time.sleep(0.25)
+    raise AssertionError(f"no landscape framebuffer for {name}: {dimensions}")
 
 
 def physical(local_x, local_y, viewport):

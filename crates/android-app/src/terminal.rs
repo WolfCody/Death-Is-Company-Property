@@ -456,7 +456,9 @@ impl GpuWindow {
             vh,
         ];
         #[cfg(feature = "device-smoke")]
-        ui.log_view(vp);
+        if ww > wh {
+            ui.log_view(vp);
+        }
         let live = ui.is_live_drill() && ww > wh;
         self.egl.set_rate(if live {
             ui.terminal.settings().fps.as_hz()
@@ -883,7 +885,7 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     }
     let viewport = fit(app, buffer.width(), buffer.height(), size);
     #[cfg(feature = "device-smoke")]
-    if let Some(v) = viewport {
+    if let Some(v) = viewport.filter(|_| buffer.width() > buffer.height()) {
         ui.log_view(v);
     }
     let Some(lines) = buffer.lines() else {
