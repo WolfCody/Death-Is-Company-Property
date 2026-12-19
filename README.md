@@ -24,7 +24,7 @@ cargo run -p company-game
 ```sh
 rustup target add aarch64-linux-android
 cargo install cargo-apk
-cargo apk build --package company-android --target aarch64-linux-android --release
+cargo apk build --package company-android --target aarch64-linux-android
 ```
 
 **Milestone status:** the salvage contract still has no playable 3D shift. Android now offers a separate 3D GuNTest prototype: **Open Contract → Suit Check → GuNTest / LAB**, then turn the phone sideways. The test does not write campaign state. Exit and re-enter for a fresh session.

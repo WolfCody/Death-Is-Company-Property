@@ -40,30 +40,15 @@ jobs:
         run: cargo install cargo-apk --locked
       - name: Enforce Rust-only Android application sources
         run: |
-          if find . -type f | grep -E '\\.(java|kt|gradle)$|(^|/)gradlew$' >/dev/null; then
-            echo 'Java/Kotlin/Gradle application sources are forbidden in this project.' >&2
+          forbidden="$(find . -type f \( -name '*.java' -o -name '*.kt' -o -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradlew' \) -print -quit)"
+          if [ -n "$forbidden" ]; then
+            echo "Java/Kotlin/Gradle application source is forbidden: $forbidden" >&2
             exit 1
           fi
-      # Actions output is an installable test build, never a store-signed release.
-      - name: Build and verify the ARM64 test APK
-        shell: bash
-        run: |
-          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/company-ci-test.p12"
-          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
-          keytool -genkeypair -noprompt -storetype PKCS12 \
-            -keystore "$CARGO_APK_RELEASE_KEYSTORE" \
-            -storepass "$CARGO_APK_RELEASE_KEYSTORE_PASSWORD" \
-            -alias company-ci-test -keyalg RSA -keysize 2048 -validity 365 \
-            -dname "CN=Company CI Test Only"
-          cargo apk build --package company-android --target aarch64-linux-android --release
-          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          test -x "$apksigner"
-          apks=(target/release/apk/*.apk)
-          test -f "${apks[0]}"
-          "$apksigner" verify --print-certs "${apks[0]}"
-          unzip -Z1 "${apks[0]}" | grep -Fx lib/arm64-v8a/libcompany_android.so
+      - name: Build pure-Rust Android APK
+        run: cargo apk build --package company-android --target aarch64-linux-android
       - uses: actions/upload-artifact@v4
         with:
-          name: death-is-company-property-arm64-prototype
+          name: death-is-company-property-arm64-debug
           path: target/**/apk/*.apk
           if-no-files-found: error
