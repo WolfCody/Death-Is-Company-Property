@@ -4,6 +4,7 @@ pub use crate::drill_squad::Agent as EnemyFrame;
 #[cfg(test)]
 use crate::drill_squad::SPAWNS;
 use crate::drill_squad::{NoiseStimulus, Squad};
+use wolf_engine::bodycam::BodycamOptics;
 use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig};
 use wolf_engine::guntest_weapon::{WeaponFrame, WeaponInput, WeaponState, AK102_GAMEPLAY_PROFILE};
 use wolf_engine::{raycast, Arena, Cell, Operator, Vec2};
@@ -199,6 +200,7 @@ impl Drill {
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let sprint = input.sprint && self.squad.patient.can_run();
         let pace = if sprint { 6.5 } else { 4.5 };
+        let was_airborne = self.jump_height > 0. || self.vertical_speed > 0.;
         if input.jump && self.squad.patient.can_run() && self.jump_height == 0. {
             self.vertical_speed = 4.7;
         }
@@ -211,6 +213,9 @@ impl Drill {
             } else {
                 self.vertical_speed - 14.5 * dt
             };
+        }
+        if was_airborne && self.jump_height == 0. {
+            self.impact = self.impact.max(0.35);
         }
         let target = dir * (pace * self.squad.patient.movement() / dir.length().max(1.));
         let delta = if airborne {
@@ -357,8 +362,8 @@ impl Drill {
         }
     }
 
-    pub fn camera_effects(&self) -> [f32; 2] {
-        [self.movement, self.impact]
+    pub fn bodycam_optics(&self) -> BodycamOptics {
+        BodycamOptics::from_motion(self.movement, self.impact, self.health())
     }
 
     pub fn weapon_motion(&self) -> Offsets {

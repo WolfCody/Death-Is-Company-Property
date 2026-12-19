@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod ai;
 pub mod arena;
+pub mod bodycam;
 pub mod combat;
 pub mod guntest_map;
 pub mod guntest_weapon;

@@ -202,7 +202,10 @@ impl AppUi {
             if !down && landscape {
                 self.pointer_move(id, [x, y], viewport);
             }
-            let point = viewport.map_or([f32::NAN; 2], |v| v.local_xy(x, y));
+            let point = viewport.map_or([f32::NAN; 2], |v| {
+                self.controls.set_look_scale(v.scale);
+                v.local_xy(x, y)
+            });
             if let Some(inspect) = &mut self.inspect {
                 if down {
                     inspect.down(id, point);
@@ -300,6 +303,10 @@ impl AppUi {
 
     fn step_batch(&mut self, remaining: u32) -> DrillAudio {
         let input = self.controls.take_step(remaining);
+        #[cfg(all(target_os = "android", feature = "device-smoke"))]
+        if input.look_x != 0. || input.look_y != 0. {
+            log::warn!("COMPANY_SMOKE look");
+        }
         let sensitivity = self.terminal.settings().look.multiplier();
         if let Some(drill) = &mut self.drill {
             self.previous = Some(CameraSample::current(drill));
@@ -378,12 +385,12 @@ impl AppUi {
         self.foreground
             .render(&mut self.pixels, width, height, weapon);
         if self.terminal.settings().bodycam {
-            self.scene.bodycam_motion(
+            self.scene.bodycam(
                 &mut self.pixels,
                 width,
                 height,
                 drill.elapsed(),
-                drill.camera_effects(),
+                drill.bodycam_optics(),
             );
         }
     }
@@ -526,7 +533,9 @@ impl GpuWindow {
             vh,
         ];
         #[cfg(feature = "device-smoke")]
-        ui.log_view(vp);
+        if ww > wh {
+            ui.log_view(vp);
+        }
         let live = ui.is_live_drill() && ww > wh;
         self.egl.set_rate(if live {
             ui.terminal.settings().fps.as_hz()
@@ -571,7 +580,7 @@ impl GpuWindow {
                 time: d.elapsed(),
                 bodycam: ui.terminal.settings().bodycam,
                 foreground: weapon,
-                effects: d.camera_effects(),
+                optics: d.bodycam_optics(),
                 hud: Some(RgbaLayer {
                     size,
                     pixels: &self.hud,
@@ -740,6 +749,10 @@ pub fn run(app: AndroidApp) {
                 let status = ui.route(event, view, landscape);
                 let settings = ui.terminal.settings();
                 if settings != before_settings {
+                    #[cfg(feature = "device-smoke")]
+                    if settings.bodycam != before_settings.bodycam {
+                        log::warn!("COMPANY_SMOKE bodycam {}", settings.bodycam);
+                    }
                     if let Some(dir) = &preferences_dir {
                         if let Err(error) = crate::preferences::store(dir, settings) {
                             log::warn!("Company could not save preferences: {error}");
@@ -948,7 +961,7 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     }
     let viewport = fit(app, buffer.width(), buffer.height(), size);
     #[cfg(feature = "device-smoke")]
-    if let Some(v) = viewport {
+    if let Some(v) = viewport.filter(|_| buffer.width() > buffer.height()) {
         ui.log_view(v);
     }
     let Some(lines) = buffer.lines() else {
@@ -1255,6 +1268,40 @@ mod tests {
         assert_eq!(ui.drill.as_ref().unwrap().sight(), 0.);
         ui.frame(true);
         assert!(ads_frame != ui.pixels);
+    }
+
+    #[test]
+    fn bodycam_impact_is_visual_and_recovers_through_live_gu_n_test() {
+        let mut ui = AppUi::new();
+        enter(&mut ui);
+        let (yaw, pitch, idle_lens) = {
+            let d = ui.drill.as_ref().unwrap();
+            (d.view().yaw, d.view().pitch, d.bodycam_optics().lens)
+        };
+        tap(&mut ui, 435., 32.);
+        assert!(ui.step().shot);
+        {
+            let d = ui.drill.as_ref().unwrap();
+            assert!(d.bodycam_optics().lens > idle_lens + 0.06);
+            let view = d.view();
+            assert!(view.pitch > pitch, "the PR's existing recoil still applies");
+            assert!(view.roll.abs() > 0.03);
+        }
+        ui.frame(true);
+        let active = ui.pixels.clone();
+        let mut settings = ui.terminal.settings();
+        settings.bodycam = false;
+        ui.terminal.set_settings(settings);
+        ui.frame(true);
+        assert_ne!(ui.pixels, active);
+        for _ in 0..120 {
+            ui.step();
+        }
+        let d = ui.drill.as_ref().unwrap();
+        assert!((d.bodycam_optics().lens - idle_lens).abs() < 1e-5);
+        let yaw_delta = d.view().yaw - yaw;
+        assert!(yaw_delta.sin().abs() < 0.001);
+        assert!((d.view().pitch - pitch).abs() < 0.001);
     }
 
     #[test]

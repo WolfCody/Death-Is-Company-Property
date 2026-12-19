@@ -6,6 +6,7 @@ mod gl;
 mod rifle;
 use company_ui::test_scene::{fighter_triangles, ArenaLighting, Camera, EnemyPose, Trace};
 use std::{ffi::CStr, marker::PhantomData, ptr, rc::Rc};
+use wolf_engine::bodycam::BodycamOptics;
 use wolf_engine::guntest_map;
 
 const WORLD_VERT: &str = include_str!("world.vert");
@@ -34,7 +35,7 @@ pub struct ArenaFrame<'a> {
     pub time: f32,
     pub bodycam: bool,
     pub foreground: company_ui::viewmodel::Pose,
-    pub effects: [f32; 2],
+    pub optics: BodycamOptics,
     pub hud: Option<RgbaLayer<'a>>,
 }
 
@@ -52,7 +53,7 @@ pub struct ArenaGpu {
     static_vertices: i32,
     dynamic: Vec<Vertex>,
     world_uniforms: [i32; 7],
-    post_uniforms: [i32; 4],
+    post_uniforms: [i32; 5],
     max_size: i32,
     thread_local: PhantomData<Rc<()>>,
 }
@@ -311,8 +312,14 @@ impl ArenaGpu {
             c"u_flash",
         ]
         .map(|name| uniform(this.programs[0], name));
-        this.post_uniforms = [c"u_resolution", c"u_time", c"u_bodycam", c"u_motion"]
-            .map(|name| uniform(this.programs[1], name));
+        this.post_uniforms = [
+            c"u_resolution",
+            c"u_time",
+            c"u_bodycam",
+            c"u_optics",
+            c"u_response",
+        ]
+        .map(|name| uniform(this.programs[1], name));
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
@@ -473,8 +480,8 @@ impl ArenaGpu {
             traces,
             time,
             bodycam,
+            optics,
             foreground,
-            effects,
             hud,
         } = frame;
         self.target([w, h])?;
@@ -521,10 +528,21 @@ impl ArenaGpu {
         unsafe {
             gl::glBindVertexArray(self.vao[2]);
             gl::glUseProgram(self.programs[1]);
-            gl::glUniform2f(self.post_uniforms[0], w as f32, h as f32);
+            gl::glUniform2f(
+                self.post_uniforms[0],
+                viewport[2] as f32,
+                viewport[3] as f32,
+            );
             gl::glUniform1f(self.post_uniforms[1], time);
             gl::glUniform1i(self.post_uniforms[2], i32::from(bodycam));
-            gl::glUniform2f(self.post_uniforms[3], effects[0], effects[1]);
+            gl::glUniform4f(
+                self.post_uniforms[3],
+                optics.lens,
+                optics.chroma,
+                optics.vignette,
+                optics.grain,
+            );
+            gl::glUniform2f(self.post_uniforms[4], optics.scanlines, optics.critical);
             gl::glDrawArrays(gl::TRI, 0, 3);
         }
         if let Some(hud) = hud {

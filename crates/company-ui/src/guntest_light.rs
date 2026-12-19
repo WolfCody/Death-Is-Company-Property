@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CPU GuNTest path from Dungeon 7402c2765 FpsGpuRenderer's range and post shaders.
 use std::sync::OnceLock;
+use wolf_engine::bodycam::BodycamOptics;
 
 type V3 = [f32; 3];
 type Color = [u8; 4];
@@ -183,14 +184,14 @@ pub(super) fn shade(
 }
 
 /// Stable quantized touch-screen bodycam. The 3D scene and the weapon are
-/// sampled together at the donor's base bodycam coefficients; HUD is separate.
+/// sampled together with the current donor bodycam coefficients; HUD is separate.
 pub(super) fn bodycam(
     pixels: &mut [Color],
     scratch: &mut Vec<Color>,
     width: usize,
     height: usize,
     time: f32,
-    [movement, impact]: [f32; 2],
+    optics: BodycamOptics,
 ) {
     let Some(len) = width
         .checked_mul(height)
@@ -223,28 +224,31 @@ pub(super) fn bodycam(
         let y = (y * h + h * 0.5).floor().clamp(0., h - 1.) as usize;
         scratch[y * width + x]
     };
+    let heartbeat = optics.critical * (0.55 + 0.45 * (time * std::f32::consts::TAU).sin());
     for (y, row) in pixels[..len].chunks_exact_mut(width).enumerate() {
         let cy = (y as f32 + 0.5) / h - 0.5;
         let scan = if y % 2 == 0 {
             1.
         } else {
-            1. - (0.035 + 0.025 * impact) * 0.60
+            1. - optics.scanlines
         };
         for (x, pixel) in row.iter_mut().enumerate() {
             let cx = (x as f32 + 0.5 - w * 0.5) / h;
             let r2 = cx * cx + cy * cy;
-            let warp =
-                1. + (0.4 + 0.035 * movement + 0.07 * impact).min(0.48) * (r2 / max_radius2 - 1.);
-            let fringe = (0.028 + 0.12 * impact) * 0.30 * r2.sqrt();
+            let warp = 1. + optics.lens * (r2 / max_radius2 - 1.);
+            let fringe = optics.chroma * r2.sqrt();
             let red = lookup(cx * (warp + fringe), cy * (warp + fringe))[0];
             let green = lookup(cx * warp, cy * warp)[1];
             let blue = lookup(cx * (warp - fringe), cy * (warp - fringe))[2];
-            let vignette = 1. - (0.56 + 0.168 * impact).min(0.6) * smooth(0.20, 1.50, r2);
-            let grain =
-                rand(x as u32, y as u32) * (0.045 + 0.014 * movement + 0.065 * impact) * 0.85
-                    + rand((x / 4) as u32, (y / 4) as u32) * 0.018;
-            let c = [red, green, blue].map(|v| {
-                let level = (v as f32 * (1. / 255.) * vignette * scan + grain).clamp(0., 1.);
+            let vignette = 1. - optics.vignette * smooth(0.20, 1.50, r2);
+            let grain = rand(x as u32, y as u32) * optics.grain
+                + rand((x / 4) as u32, (y / 4) as u32) * 0.018;
+            let intensity = heartbeat * smooth(0.12, 1.45, r2) * 0.32;
+            let tint = [1.08, 0.58, 0.55];
+            let c: [f32; 3] = std::array::from_fn(|i| {
+                let v = [red, green, blue][i] as f32 * (1. / 255.);
+                let v = v * (1. + intensity * (tint[i] - 1.));
+                let level = (v * vignette * scan + grain).clamp(0., 1.);
                 tone[(level * 1023.).round() as usize]
             });
             let luma = dot(c, [0.299, 0.587, 0.114]);
@@ -295,13 +299,20 @@ mod tests {
         let mut a = original;
         let mut b = original;
         let mut scratch = Vec::new();
-        bodycam(&mut a, &mut scratch, 29, 11, 1.0, [0.; 2]);
-        bodycam(&mut b, &mut scratch, 29, 11, 1.0, [0.; 2]);
+        bodycam(&mut a, &mut scratch, 29, 11, 1.0, BodycamOptics::default());
+        bodycam(&mut b, &mut scratch, 29, 11, 1.0, BodycamOptics::default());
         assert_eq!(a, b);
         assert_ne!(a, original);
         assert_eq!(a[29 * 11], original[29 * 11]);
         assert!(a.iter().all(|p| p[3] == 255));
-        bodycam(&mut b, &mut scratch, 29, usize::MAX, 0.0, [0.; 2]);
+        bodycam(
+            &mut b,
+            &mut scratch,
+            29,
+            usize::MAX,
+            0.0,
+            BodycamOptics::default(),
+        );
         assert_eq!(a, b);
     }
 }

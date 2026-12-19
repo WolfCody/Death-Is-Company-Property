@@ -204,6 +204,10 @@ impl Controls {
     }
 
     pub fn up(&mut self, id: i32, point: [f32; 2]) {
+        // Android can coalesce moves; include the release sample once.
+        if self.fingers.iter().flatten().any(|t| t.id == id && t.role == Role::Look) {
+            self.moved(id, point);
+        }
         if self.med_open {
             if self.med_touch.is_some_and(|(finger, _)| finger == id) {
                 let (_, start) = self.med_touch.take().unwrap_or((id, point));
