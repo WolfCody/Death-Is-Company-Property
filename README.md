@@ -31,7 +31,15 @@ cargo install cargo-apk
 cargo apk build --package company-android --target aarch64-linux-android
 ```
 
-**Milestone status:** the salvage contract still has no playable 3D shift. Android now offers a separate 3D GuNTest prototype: **Open Contract → Suit Check → GuNTest / LAB**, then turn the phone sideways. The test does not write campaign state. Exit and re-enter for a fresh session.
+## Первая вылазка · 17 июля 2186 года
+
+**OPEN CONTRACT → SUIT CHECK → DEPLOY 001**. На схеме белая точка обозначает Волка, короткая отметка перед ней показывает направление взгляда. Иди прямо до первой янтарной точки и нажми **TAKE**. Вернись к бирюзовому шлюзу и нажми **DOCK**. Можно уйти с пустым мешком. Замок за восточной стеной, проход к нему с юга.
+
+**MENU** приостанавливает рейс. **RESUME 001** возвращает в него. После гибели нажми **BILL** или **MENU** для расчёта. За тело удержат 0, за утраченный комплект 450. Выручка идёт сначала в погашение долга. **GUNTEST / LAB** остаётся отдельной тренировкой.
+
+Это прототип на геометрии GuNTest. Предметы пока отмечены на схеме. Счёт, снятые детали и пауза живут до закрытия процесса. После сдачи всех пяти деталей запасы станции исчерпаны.
+
+[Кампания](docs/CAMPAIGN_RU.md) · [Буксир ПТ-6](docs/POLSTAVKI_RU.md) · [Свободная вахта, идея](docs/FREE_WATCH_RU.md)
 
 Preview the actual Rust UI on a host with `cargo run -q -p company-ui --example preview > company-terminal.ppm`.
 

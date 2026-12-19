@@ -94,6 +94,8 @@ impl CameraSample {
 struct AppUi {
     terminal: Terminal,
     readout: SuitReadout,
+    payroll: company_game::drill::shift::Payroll,
+    paused_shift: Option<Drill>,
     controls: Controls,
     drill: Option<Drill>,
     previous: Option<CameraSample>,
@@ -167,10 +169,23 @@ impl AppUi {
             self.controls.cancel();
             return;
         }
-        if self.is_drill() {
-            self.drill = None;
-        }
         self.cancel();
+        if let Some(d) = self.drill.take() {
+            if d.station().is_some() {
+                self.terminal.receipt = self.payroll.settle(&d);
+                self.terminal.paused = self.terminal.receipt.is_none();
+                if self.terminal.paused {
+                    self.readout.health = d.health();
+                    self.readout.salvage = d.cargo() as u32;
+                    self.paused_shift = Some(d);
+                } else {
+                    self.readout.health = 100;
+                    self.readout.salvage = 0;
+                    self.readout.debt = self.payroll.debt;
+                    self.terminal.cash = self.payroll.cash;
+                }
+            }
+        }
         self.terminal.back();
     }
 
@@ -225,8 +240,19 @@ impl AppUi {
                 if self.controls.take_exit() {
                     self.back();
                 } else if self.controls.take_model() {
-                    self.cancel();
-                    self.inspect = Some(Inspector::default());
+                    if self.terminal.campaign {
+                        if let Some(d) = &mut self.drill {
+                            let finish = d.health() == 0
+                                || d.action() == Some(company_game::drill::shift::Action::Dock);
+                            d.interact();
+                            if finish {
+                                self.back();
+                            }
+                        }
+                    } else {
+                        self.cancel();
+                        self.inspect = Some(Inspector::default());
+                    }
                 }
             }
         } else {
@@ -236,7 +262,13 @@ impl AppUi {
             } else {
                 self.terminal.touch_up(id, point);
                 if self.is_drill() {
-                    self.drill = Some(Drill::default());
+                    self.drill = Some(if self.terminal.campaign {
+                        self.paused_shift
+                            .take()
+                            .unwrap_or_else(|| self.payroll.launch())
+                    } else {
+                        Drill::default()
+                    });
                 }
             }
         }
@@ -435,6 +467,7 @@ impl AppUi {
                 care_interrupted: drill.care_interrupted(),
             },
         );
+        hud::station_overlay(pixels, controls, drill);
     }
 
     fn frame(&mut self, landscape: bool) {
@@ -467,6 +500,8 @@ impl AppUi {
         let contract = company_game::Contract::default();
         Self {
             terminal: Terminal::default(),
+            payroll: Default::default(),
+            paused_shift: None,
             readout: SuitReadout {
                 health: contract.player.health.clamp(0., 100.) as u8,
                 salvage: contract.salvage,
@@ -1058,6 +1093,30 @@ mod tests {
     fn move_touch(ui: &mut AppUi, id: i32, local: [f32; 2]) {
         let v = viewport(ui);
         ui.pointer_move(id, physical(v, local), Some(v));
+    }
+
+    #[test]
+    fn shift_pauses_across_lab_and_returns_with_cargo() {
+        let mut ui = AppUi::new();
+        tap(&mut ui, 169., 200.);
+        tap(&mut ui, 240., 200.);
+        tap(&mut ui, 240., 145.);
+        assert!(ui.drill.as_ref().unwrap().station().is_some());
+        walk(&mut ui, 0., -42., 42);
+        tap(&mut ui, 387., 52.);
+        assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
+        tap(&mut ui, 384., 199.);
+        assert!(ui.terminal.paused);
+        tap(&mut ui, 240., 200.);
+        assert!(ui.drill.as_ref().unwrap().station().is_none());
+        tap(&mut ui, 384., 199.);
+        tap(&mut ui, 240., 145.);
+        assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
+        walk(&mut ui, 0., 42., 54);
+        tap(&mut ui, 387., 52.);
+        assert_eq!(ui.terminal.screen(), Screen::Suit);
+        assert_eq!(ui.terminal.cash, 80);
+        assert!(!ui.terminal.paused);
     }
 
     fn enter(ui: &mut AppUi) {
