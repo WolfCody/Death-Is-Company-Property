@@ -72,7 +72,7 @@ pub struct OperatorVertex {
     pub tail_weight: f32,
     /// Marks emissive details such as eyes without coupling to a shader encoding.
     pub emissive: bool,
-    /// Linearized source palette color and alpha.
+    /// Normalized source palette color and alpha.
     pub color: [f32; 4],
 }
 
