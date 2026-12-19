@@ -5,6 +5,7 @@ pub mod combat;
 pub mod injury;
 pub mod math;
 pub mod operator;
+pub mod raycast;
 pub use arena::{Arena, Cell};
 pub use combat::{FireResult, Weapon, WeaponSpec};
 pub use injury::{BodyPart, InjuryState};
