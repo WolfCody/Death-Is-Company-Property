@@ -44,8 +44,24 @@ jobs:
             echo 'Java/Kotlin/Gradle application sources are forbidden in this project.' >&2
             exit 1
           fi
-      - name: Build pure-Rust Android APK
-        run: cargo apk build --package company-android --target aarch64-linux-android --release
+      # Actions output is an installable test build, never a store-signed release.
+      - name: Build and verify the ARM64 test APK
+        shell: bash
+        run: |
+          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/company-ci-test.p12"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
+          keytool -genkeypair -noprompt -storetype PKCS12 \
+            -keystore "$CARGO_APK_RELEASE_KEYSTORE" \
+            -storepass "$CARGO_APK_RELEASE_KEYSTORE_PASSWORD" \
+            -alias company-ci-test -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=Company CI Test Only"
+          cargo apk build --package company-android --target aarch64-linux-android --release
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -x "$apksigner"
+          apks=(target/aarch64-linux-android/release/apk/*.apk)
+          test -f "${apks[0]}"
+          "$apksigner" verify --print-certs "${apks[0]}"
+          unzip -Z1 "${apks[0]}" | grep -Fx lib/arm64-v8a/libcompany_android.so
       - uses: actions/upload-artifact@v4
         with:
           name: death-is-company-property-arm64-prototype
