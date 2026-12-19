@@ -29,6 +29,7 @@ company-ui = {path = "../company-ui"}
 [package.metadata.android]
 package = "com.wolfcody.deathiscompanyproperty"
 build_targets = ["aarch64-linux-android"]
+resources = "res"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
@@ -36,6 +37,7 @@ target_sdk_version = 35
 
 [package.metadata.android.application]
 label = "Death Is Company Property"
+icon = "@mipmap/ic_launcher"
 
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"

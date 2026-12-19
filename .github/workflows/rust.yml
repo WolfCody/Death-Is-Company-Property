@@ -47,7 +47,7 @@ jobs:
           fi
       - name: Build pure-Rust Android APK
         run: cargo apk build --package company-android --target aarch64-linux-android
-      - name: Verify landscape in the packaged Android manifest
+      - name: Verify landscape and launcher icon in the APK
         shell: bash
         run: |
           apk="$(find target -type f -path '*/apk/company-android.apk' -print -quit)"
@@ -56,6 +56,10 @@ jobs:
           "$aapt" dump xmltree "$apk" AndroidManifest.xml > /tmp/company-manifest.txt
           # Android's enum value 6 is sensorLandscape (both landscape orientations).
           grep -Ei 'android:screenOrientation.*0x0*6$' /tmp/company-manifest.txt
+          grep -Ei 'android:icon.*@0x[0-9a-f]+' /tmp/company-manifest.txt
+          "$aapt" dump resources "$apk" > /tmp/company-resources.txt
+          grep -F 'mipmap/ic_launcher' /tmp/company-resources.txt
+          grep -F 'drawable/dzek_launcher_art' /tmp/company-resources.txt
       - uses: actions/upload-artifact@v4
         with:
           name: death-is-company-property-arm64-debug
