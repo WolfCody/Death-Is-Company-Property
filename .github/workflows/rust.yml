@@ -50,7 +50,7 @@ jobs:
       - name: Verify landscape in the packaged Android manifest
         shell: bash
         run: |
-          apk="$(find target -type f -path '*/apk/*.apk' -print -quit)"
+          apk="$(find target -type f -path '*/apk/company-android.apk' -print -quit)"
           aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -n "$apk" && test -x "$aapt"
           "$aapt" dump xmltree "$apk" AndroidManifest.xml > /tmp/company-manifest.txt
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: death-is-company-property-arm64-debug
-          path: target/**/apk/*.apk
+          path: target/**/apk/company-android.apk
           if-no-files-found: error
   android-emulator:
     runs-on: ubuntu-latest
@@ -107,14 +107,18 @@ jobs:
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           adb shell settings put global device_provisioned 1
           adb shell settings put secure user_setup_complete 1
-          adb shell wm dismiss-keyguard || true
-          adb shell input keyevent 82
+          # Android 35 can show the lock screen well after sys.boot_completed.
+          # Let the first-boot broadcasts finish before launching the touch test.
+          adb shell svc power stayon true
+          timeout 90 bash -c 'until adb logcat -d -s ActivityManager:I | grep -q "Finished processing BOOT_COMPLETED for u0"; do sleep 2; done' || adb shell am wait-for-broadcast-idle
           adb shell wm size 720x1600
           adb shell wm density 260
           app=com.wolfcody.deathiscompanyproperty
-          file="$(find target -type f -path '*/apk/*.apk' -print -quit)"
+          file="$(find target -type f -path '*/apk/company-android.apk' -print -quit)"
           test -f "$file"
-          adb install "$file"
+          adb install --no-incremental "$file"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
           adb logcat -c
           adb shell am force-stop "$app"
           adb shell am start --user 0 -W -n "$app/android.app.NativeActivity"
