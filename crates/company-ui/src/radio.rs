@@ -365,7 +365,8 @@ mod tests {
     #[test]
     fn private_and_open_returns_replay_and_direct_suit_route() {
         let mut t = Terminal::default();
-        tap(&mut t, 170, 200);
+        tap(&mut t, 285, 150);
+        tap(&mut t, 285, 200);
         tap(&mut t, 170, 148);
         for (y, page) in [
             (165, RadioPage::Soup),
@@ -399,7 +400,8 @@ mod tests {
             soup_cost: 120,
         };
         let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
-        tap(&mut t, 170, 200);
+        tap(&mut t, 285, 150);
+        tap(&mut t, 285, 200);
         tap(&mut t, 170, 148);
         assert!(t.touch_down(1, Some((80, 161))));
         assert!(t.cancel());
