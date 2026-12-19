@@ -75,6 +75,16 @@ impl DrillBank {
             .slice(Samples(start)..Samples(start + RATE))
             .volume(-0.65)
     }
+    /// Arena-only spatial NPC cue. Uses the already attributed Company bank,
+    /// which keeps the donor's distance/pan/voice behavior without importing
+    /// an uncredited legacy WAV from the previous game.
+    pub fn hostile(&mut self, distance: f32, pan: f32, voice: u8) -> StaticSoundData {
+        let gain = 0.58 / (1. + 0.082 * distance.max(0.));
+        self.fire(true)
+            .volume(20. * gain.log10())
+            .panning(kira::Panning(pan.clamp(-1., 1.) * 0.68))
+            .playback_rate(0.79 + 0.045 * f64::from(voice.min(3)))
+    }
     pub fn reload(&self, index: usize) -> Option<StaticSoundData> {
         if index >= 3 {
             return None;
@@ -125,6 +135,9 @@ pub mod android {
             let manager =
                 AudioManager::<DefaultBackend>::new(settings).map_err(|e| e.to_string())?;
             Ok(Self { manager, bank })
+        }
+        pub fn emit_hostile(&mut self, distance: f32, pan: f32, voice: u8) {
+            let _ = self.manager.play(self.bank.hostile(distance, pan, voice));
         }
         pub fn emit(&mut self, shot: bool, reload: u8, steps: u8) {
             if shot {

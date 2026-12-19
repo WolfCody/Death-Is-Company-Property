@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stand-alone GuNTest reproduction; never edits a salvage contract.
-use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig, WALK_SPEED};
-use wolf_engine::{raycast, Arena, BodyPart, Cell, FireResult, HostileBrain, Operator, Vec2};
+pub use crate::drill_squad::Agent as EnemyFrame;
+#[cfg(test)]
+use crate::drill_squad::SPAWNS;
+use crate::drill_squad::{NoiseStimulus, Squad};
+use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig};
+use wolf_engine::guntest_weapon::{WeaponFrame, WeaponInput, WeaponState, AK102_GAMEPLAY_PROFILE};
+use wolf_engine::{raycast, Arena, Cell, Operator, Vec2};
 
 use wolf_engine::guntest_map;
 pub use wolf_engine::guntest_map::{HEIGHT, WIDTH};
 pub const CEILING: f32 = 3.45;
-pub const TARGET_HEIGHT: f32 = 1.80;
-pub const TARGET_RADIUS: f32 = 0.30;
+pub const TARGET_HEIGHT: f32 = 1.52;
+pub const TARGET_RADIUS: f32 = 0.275;
 pub const SPAWN: Vec2 = Vec2::new(
     guntest_map::SPAWN.0 as f32 + 0.5,
     guntest_map::SPAWN.1 as f32 + 0.5,
 );
-const EYE: f32 = 1.65;
+const EYE: f32 = 1.18;
 const BODY_RADIUS: f32 = 0.25;
 const EYE_RADIUS: f32 = 0.09;
 const LEAN_MAX: f32 = 0.39;
-const SPAWNS: [Vec2; 4] = [
-    Vec2::new(12.5, 12.5),
-    Vec2::new(6.5, 14.5),
-    Vec2::new(20.5, 15.5),
-    Vec2::new(14.5, 22.5),
-];
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DrillInput {
     pub forward: f32,
@@ -34,18 +33,30 @@ pub struct DrillInput {
     pub lean: f32,
     pub fire: bool,
     pub reload: bool,
+    pub sprint: bool,
+    pub jump: bool,
+    /// Donor medical action encoding: 1 + kit * 7 + zone, -1 cancels.
+    pub treatment: i32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostileReport {
+    pub distance: f32,
+    pub pan: f32,
+    pub voice: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DrillAudio {
     pub shot: bool,
     /// Release = 1, insert = 2, bolt = 4.
     pub reload: u8,
     pub footsteps: u8,
+    pub hostile: Option<HostileReport>,
 }
 impl DrillAudio {
     pub fn is_empty(self) -> bool {
-        !self.shot && self.reload == 0 && self.footsteps == 0
+        !self.shot && self.reload == 0 && self.footsteps == 0 && self.hostile.is_none()
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,20 +78,17 @@ pub struct DrillView {
 }
 
 #[derive(Clone, Debug)]
-struct Target {
-    actor: Operator,
-    brain: HostileBrain,
-}
-
-#[derive(Clone, Debug)]
 pub struct Drill {
     arena: Arena,
     player: Operator,
-    targets: [Target; SPAWNS.len()],
+    squad: Squad,
+    jump_height: f32,
+    vertical_speed: f32,
     yaw: f32,
     pitch: f32,
     lean: f32,
-    reload_remaining: f32,
+    weapon: WeaponState,
+    weapon_frame: WeaponFrame,
     visual_bolt_left: f32,
     audio: DrillAudio,
     gait_distance: f32,
@@ -103,18 +111,15 @@ impl Default for Drill {
         Self {
             arena,
             player: Operator::new(1, SPAWN, false),
-            targets: std::array::from_fn(|i| {
-                let mut brain = HostileBrain::new(SPAWNS[i]);
-                brain.fire_cooldown = 0.7 + 0.2 * i as f32;
-                Target {
-                    actor: Operator::new(301 + i as u32, SPAWNS[i], true),
-                    brain,
-                }
-            }),
+            squad: Squad::default(),
+            jump_height: 0.,
+            vertical_speed: 0.,
             yaw: 0.0,
             pitch: 0.0,
             lean: 0.0,
-            reload_remaining: 0.0,
+            weapon: WeaponState::new(AK102_GAMEPLAY_PROFILE, 30, u16::MAX)
+                .expect("valid GuNTest WF516 profile"),
+            weapon_frame: WeaponFrame::default(),
             visual_bolt_left: 0.0,
             audio: DrillAudio::default(),
             gait_distance: 0.0,
@@ -148,19 +153,48 @@ impl Drill {
         if self.health() == 0 {
             return;
         }
-        let (view_x, view_y) = (finite(input.look_x), finite(input.look_y));
+        if input.treatment == -1 || (!self.squad.cleared && !self.weapon.is_reloading()) {
+            self.squad.patient.request(input.treatment);
+        }
+        let t = self.squad.time;
+        let tremor = self.squad.patient.tremor();
+        let (view_x, view_y) = (
+            finite(input.look_x)
+                + 0.004 * tremor * 0.58 * ((t * 9.3).sin() - ((t - dt) * 9.3).sin()),
+            finite(input.look_y)
+                + 0.004 * tremor * 0.47 * ((t * 13.7).sin() - ((t - dt) * 13.7).sin()),
+        );
         self.yaw = (self.yaw + view_x.clamp(-1.0, 1.0)).rem_euclid(core::f32::consts::TAU);
-        self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.38, 1.38);
+        self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.45, 1.45);
         let (right, forward) = basis(self.yaw);
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
-        let target =
-            dir * (WALK_SPEED * self.player.injuries.movement_scale() / dir.length().max(1.0));
-        let delta = self.mass.drive(target, dt);
+        let sprint = input.sprint && self.squad.patient.can_run();
+        let pace = if sprint { 6.5 } else { 4.5 };
+        if input.jump && self.squad.patient.can_run() && self.jump_height == 0. {
+            self.vertical_speed = 4.7;
+        }
+        let airborne = self.jump_height > 0. || self.vertical_speed > 0.;
+        if airborne {
+            self.jump_height =
+                (self.jump_height + self.vertical_speed * dt - 0.5 * 14.5 * dt * dt).max(0.);
+            self.vertical_speed = if self.jump_height == 0. {
+                0.
+            } else {
+                self.vertical_speed - 14.5 * dt
+            };
+        }
+        let target = dir * (pace * self.squad.patient.movement() / dir.length().max(1.));
+        let delta = if airborne {
+            self.mass.velocity * dt
+        } else {
+            self.mass.drive(target, dt)
+        };
         let old_position = self.player.position;
         self.player.position = slide(&self.arena, old_position, delta);
         let moved = self.player.position - old_position;
-        let speed = self.mass.settle(delta, moved, right, dt);
-        self.held_weapon.advance(self.yaw, self.pitch, dt, speed);
+        let gait = self.mass.settle(delta, moved, right, dt);
+        let speed = moved.length() / dt;
+        self.held_weapon.advance(self.yaw, self.pitch, dt, gait);
         // Use actual metres travelled, not stick motion against a wall.
         self.gait_distance += moved.length();
         if self.gait_distance >= 1.06 {
@@ -170,46 +204,60 @@ impl Drill {
         let take = axis(input.lean) * LEAN_MAX;
         self.lean += (take - self.lean).clamp(-2.8 * dt, 2.8 * dt);
 
-        self.player.tick(dt);
-        let old = self.reload_remaining;
-        self.reload_remaining = (old - dt).max(0.0);
-        let weapon = &mut self.player.weapon;
-        if old > 0.0 {
-            let insert_at = weapon.spec.reload_seconds * (1.0 - 0.52);
-            if old > insert_at && self.reload_remaining <= insert_at {
-                self.audio.reload |= 2;
-            }
-            if self.reload_remaining == 0.0 {
-                self.audio.reload |= 4;
-            }
-        }
-        if input.reload
-            && self.reload_remaining == 0.0
-            && weapon.loaded < weapon.spec.magazine
-            && weapon.reserve > 0
-        {
-            weapon.start_reload();
-            self.reload_remaining = weapon.spec.reload_seconds;
+        let busy = self.squad.patient.treating();
+        let old = self.weapon_frame.reload_progress;
+        if input.reload && !busy && self.weapon.start_reload().is_ok() {
             self.audio.reload |= 1;
         }
-        if input.fire && weapon.fire() == FireResult::Fired {
+        self.weapon_frame = self
+            .weapon
+            .advance(
+                dt,
+                WeaponInput {
+                    trigger_held: input.fire && !busy,
+                },
+            )
+            .expect("fixed dt is finite and positive");
+        let progress = self.weapon_frame.reload_progress;
+        if old < 0.52 && progress >= 0.52 {
+            self.audio.reload |= 2;
+        }
+        if self.weapon_frame.reload_finished {
+            self.audio.reload |= 4;
+        }
+        let fired = self.weapon_frame.shot.is_some();
+        if fired {
             self.visual_bolt_left = 0.050;
             self.audio.shot = true;
             self.held_weapon.shot();
             self.fire();
         }
-        let eye = self.eye().0;
-        for target in &mut self.targets {
-            // Cover, target locomotion and visible-only response use the existing
-            // game's basic AI. Dungeon-specific squad tactics are not coupled in.
-            let from = target.actor.position;
-            let fired = target.brain.tick(dt, &self.arena, &mut target.actor, eye);
-            target.actor.position = slide(&self.arena, from, target.actor.position - from);
-            target.actor.tick(dt);
-            if fired && clear(&self.arena, target.actor.position, eye) {
-                self.player.injuries.wound(BodyPart::Chest, 10.0);
-                self.player.health = (self.player.health - 7.0).max(0.0);
-            }
+        let sound = if fired {
+            Some(NoiseStimulus {
+                position: self.player.position,
+                intensity: self.weapon.report_loudness(),
+            })
+        } else if speed >= 0.6 {
+            let stance = if sprint { 0.78 } else { 0.42 };
+            Some(NoiseStimulus {
+                position: self.player.position,
+                intensity: stance * (0.45 + 0.55 * (speed / 4.5).clamp(0., 1.)),
+            })
+        } else {
+            None
+        };
+        self.squad.aim_offset = self.eye().0 - self.player.position;
+        let reports = self.squad.reports;
+        self.squad
+            .tick(dt, self.player.position, speed, sprint, sound);
+        if reports != self.squad.reports {
+            let offset = self.squad.fire_origin - self.player.position;
+            let distance = offset.length();
+            self.audio.hostile = Some(HostileReport {
+                distance,
+                pan: (dot(offset, right) / distance.max(0.01)).clamp(-1., 1.),
+                voice: self.squad.shooter as u8,
+            });
         }
     }
 
@@ -219,7 +267,7 @@ impl Drill {
         DrillView {
             x: p.x,
             y: p.y,
-            z: EYE - reach.abs() * 0.08 + lift,
+            z: EYE - reach.abs() * 0.08 + lift + self.jump_height,
             yaw: self.yaw,
             pitch: self.pitch,
             roll: reach * (0.145 / LEAN_MAX) + bank,
@@ -245,26 +293,53 @@ impl Drill {
     }
 
     pub fn targets(&self) -> impl Iterator<Item = (f32, f32, bool)> + '_ {
-        self.targets
+        self.squad
+            .team
             .iter()
-            .map(|t| (t.actor.position.x, t.actor.position.y, t.actor.health > 0.0))
+            .map(|a| (a.pos.x, a.pos.y, a.health > 0))
+    }
+
+    pub fn enemy_frames(&self) -> impl Iterator<Item = EnemyFrame> + '_ {
+        self.squad.team.iter().copied()
     }
 
     pub fn health(&self) -> u8 {
-        self.player.health.clamp(0.0, 100.0).ceil() as u8
+        self.squad.patient.vitality() as u8
+    }
+
+    pub fn medical_telemetry(&self) -> [f32; 40] {
+        let mut out = [0.; 40];
+        self.squad.patient.write(&mut out);
+        out
+    }
+
+    pub fn medical_monitor(&self) -> [f32; 4] {
+        self.squad.patient.monitor()
+    }
+
+    pub fn elapsed(&self) -> f32 {
+        self.squad.time
+    }
+
+    pub fn status(&self) -> (u32, bool, bool) {
+        (self.squad.reports, self.squad.cleared, self.health() == 0)
     }
 
     pub fn ammo(&self) -> (u16, u16) {
-        (self.player.weapon.loaded, self.player.weapon.reserve)
+        (self.weapon.magazine(), self.weapon.reserve())
     }
 
     /// Normalized in-progress pose for the model; zero also represents idle.
     pub fn reload_progress(&self) -> f32 {
-        if self.reload_remaining > 0.0 {
-            (1.0 - self.reload_remaining / self.player.weapon.spec.reload_seconds).clamp(0.0, 1.0)
+        if self.weapon_frame.reloading {
+            self.weapon_frame.reload_progress
         } else {
-            0.0
+            0.
         }
+    }
+
+    pub fn weapon_warnings(&self) -> (bool, bool) {
+        (self.weapon_frame.overheated, self.weapon_frame.jammed)
     }
 
     pub fn traces(&self) -> impl Iterator<Item = DrillTrace> + '_ {
@@ -309,11 +384,11 @@ impl Drill {
         let pitch = view.pitch.tan();
         let mut nearest = None;
         let mut best = limit;
-        for (i, target) in self.targets.iter().enumerate() {
-            if target.actor.health <= 0.0 {
+        for (i, target) in self.squad.team.iter().enumerate() {
+            if target.health == 0 {
                 continue;
             }
-            let rel = target.actor.position - eye;
+            let rel = target.eye() - eye;
             let d = dot(rel, forward);
             let perpendicular = rel - forward * d;
             let radius_sq = TARGET_RADIUS.powi(2) - dot(perpendicular, perpendicular);
@@ -324,12 +399,12 @@ impl Drill {
             let mut entry = (d - chord).max(0.01);
             let mut exit = (d + chord).min(best);
             if pitch.abs() > 1.0e-6 {
-                let a = (0.12 - view.z) / pitch;
+                let a = (0.02 - view.z) / pitch;
                 let b = (TARGET_HEIGHT - view.z) / pitch;
                 entry = entry.max(a.min(b));
                 exit = exit.min(a.max(b));
             }
-            if entry < exit {
+            if entry < exit && (0.02..=TARGET_HEIGHT).contains(&(view.z + pitch * entry)) {
                 best = entry;
                 nearest = Some(i);
             }
@@ -367,18 +442,11 @@ impl Drill {
             struck_target: nearest.is_some() && best <= ceiling_or_floor,
         });
         self.next_trace = (self.next_trace + 1) % self.traces.len();
-        if let Some(i) = nearest {
-            let target = &mut self.targets[i].actor;
-            let damage = self.player.weapon.spec.damage;
-            target.injuries.wound(BodyPart::Chest, damage);
-            target.health = (target.health - damage).max(0.0);
+        if let Some(i) = nearest.filter(|_| best <= ceiling_or_floor) {
+            let damage = 18;
+            self.squad.hit(i, damage, view.z + pitch * best);
         }
     }
-}
-
-fn clear(arena: &Arena, a: Vec2, b: Vec2) -> bool {
-    let delta = b - a;
-    raycast::cast(arena, a, delta, delta.length()).is_none()
 }
 
 fn dot(a: Vec2, b: Vec2) -> f32 {
@@ -403,10 +471,14 @@ fn basis(yaw: f32) -> (Vec2, Vec2) {
 }
 
 fn slide(arena: &Arena, mut p: Vec2, delta: Vec2) -> Vec2 {
-    for v in [Vec2::new(delta.x, 0.0), Vec2::new(0.0, delta.y)] {
-        let next = p + v;
-        if disc_clear(arena, next, BODY_RADIUS) {
-            p = next;
+    let count = (delta.length() / 0.05).ceil().max(1.) as usize;
+    let d = delta * (1. / count as f32);
+    for _ in 0..count {
+        for v in [Vec2::new(d.x, 0.0), Vec2::new(0.0, d.y)] {
+            let next = p + v;
+            if disc_clear(arena, next, BODY_RADIUS) {
+                p = next;
+            }
         }
     }
     p
@@ -526,17 +598,17 @@ mod tests {
     #[test]
     fn firing_consumes_rounds_and_respects_vertical_aim_and_wall() {
         let mut drill = Drill::default();
-        drill.targets[0].actor.position = Vec2::new(13.5, 6.0);
+        drill.squad.team[0].pos = Vec2::new(13.5, 6.0);
         drill.pitch = 0.9;
         drill.fire();
-        assert_eq!(drill.targets[0].actor.health, 100.0);
+        assert_eq!(drill.squad.team[0].health, 65);
         drill.pitch = 0.0;
         drill.fire();
-        assert!(drill.targets[0].actor.health < 100.0);
-        let health = drill.targets[0].actor.health;
-        drill.targets[0].actor.position = Vec2::new(13.5, 12.0);
+        assert!(drill.squad.team[0].health < 65);
+        let health = drill.squad.team[0].health;
+        drill.squad.team[0].pos = Vec2::new(13.5, 12.0);
         drill.fire();
-        assert_eq!(drill.targets[0].actor.health, health);
+        assert_eq!(drill.squad.team[0].health, health);
         drill.step(
             DrillInput {
                 fire: true,
@@ -544,7 +616,7 @@ mod tests {
             },
             0.02,
         );
-        assert_eq!(drill.ammo(), (29, 90));
+        assert_eq!(drill.ammo(), (29, u16::MAX));
         run(
             &mut drill,
             DrillInput {
@@ -554,8 +626,8 @@ mod tests {
             12,
         );
         assert!(drill.reload_progress() > 0.0);
-        run(&mut drill, DrillInput::default(), 110);
-        assert_eq!(drill.ammo(), (30, 89));
+        run(&mut drill, DrillInput::default(), 130);
+        assert_eq!(drill.ammo(), (30, u16::MAX));
         assert_eq!(drill.reload_progress(), 0.0);
     }
 
@@ -658,6 +730,89 @@ mod tests {
             drill.step(DrillInput::default(), 1. / 60.);
         }
         assert!(drill.traces().next().is_none());
+    }
+
+    #[test]
+    fn live_gu_n_test_uses_trauma_and_locks_hands_until_care_finishes() {
+        let mut d = Drill::default();
+        d.squad.patient.wound(3, 24., 301);
+        let before = d.medical_telemetry();
+        assert!(before[10] > 0.);
+        d.step(
+            DrillInput {
+                treatment: 4,
+                fire: true,
+                ..Default::default()
+            },
+            1. / 60.,
+        );
+        assert_eq!(d.ammo().0, 30);
+        assert_eq!(d.medical_telemetry()[31], 0.);
+        run(&mut d, DrillInput::default(), 160);
+        let after = d.medical_telemetry();
+        assert_eq!(after[31], -1.);
+        assert_eq!(after[10], 0.);
+        assert_eq!(after[28], before[28] - 1.);
+        assert!(after[3] < 1. && after[23] < 100.);
+    }
+
+    #[test]
+    fn sprint_uses_real_collision_speed_and_causes_breath_cost() {
+        let mut sprint = Drill::default();
+        run(
+            &mut sprint,
+            DrillInput {
+                forward: 1.,
+                sprint: true,
+                ..Default::default()
+            },
+            45,
+        );
+        let med = sprint.medical_telemetry();
+        assert!(med[26] < 96.);
+        assert!(sprint.medical_monitor()[0] > 68.);
+        let mut grounded = Drill::default();
+        grounded.step(
+            DrillInput {
+                jump: true,
+                ..Default::default()
+            },
+            1. / 60.,
+        );
+        assert!(grounded.view().z > EYE);
+        grounded.squad.patient.wound(5, 80., 301);
+        let mut injured = Drill::default();
+        injured.squad.patient = grounded.squad.patient;
+        run(
+            &mut injured,
+            DrillInput {
+                jump: true,
+                ..Default::default()
+            },
+            10,
+        );
+        assert_eq!(injured.view().z, EYE);
+    }
+
+    #[test]
+    fn squad_reports_and_wounds_come_from_real_visible_encounter() {
+        let mut d = Drill::default();
+        // In the unobstructed center entry lane; the other agents are removed.
+        d.squad.team[0].pos = Vec2::new(13.5, 6.5);
+        d.squad.team[0].face = Vec2::new(0., -1.);
+        for a in &mut d.squad.team[1..] {
+            a.health = 0;
+        }
+        let mut heard = false;
+        for _ in 0..240 {
+            d.step(DrillInput::default(), 1. / 60.);
+            heard |= d.take_audio().hostile.is_some();
+        }
+        assert!(heard && d.status().0 > 0);
+        assert!(d.medical_telemetry()[25] > 0. || d.health() < 100);
+        d.squad.team[0].health = 0;
+        run(&mut d, DrillInput::default(), 20);
+        assert!(d.status().1 && d.enemy_frames().all(|a| a.down > 0.));
     }
 
     #[test]

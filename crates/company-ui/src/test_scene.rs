@@ -2,6 +2,9 @@
 //! CPU perspective renderer for the isolated GuNTest arena.
 //! Renders the original Dungeon map geometry through Company's own rasterizer.
 use wolf_engine::guntest_map;
+#[path = "guntest_rig.rs"]
+mod guntest_rig;
+pub use guntest_rig::EnemyPose;
 type V3 = [f32; 3];
 type Color = [u8; 4];
 
@@ -51,6 +54,58 @@ impl SceneRenderer {
         camera: Camera,
         targets: &[(f32, f32, bool)],
     ) {
+        self.render_with(pixels, width, height, camera, |view| {
+            Self::draw_debug_targets(view, targets);
+        });
+    }
+
+    /// Draw source-faithful animated GuNTest fighters with the same arena depth.
+    pub fn render_fighters(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        fighters: impl IntoIterator<Item = EnemyPose>,
+    ) {
+        self.render_with(pixels, width, height, camera, |view| {
+            for (id, pose) in fighters.into_iter().take(4).enumerate() {
+                guntest_rig::emit(id, pose, true, |p, mut color| {
+                    // A subtle face-normal light distinguishes the original mesh's edges.
+                    // Keep bright visor and flash materials unshaded.
+                    if color != [251, 72, 40, 255] && color != [255, 191, 102, 255] {
+                        let u: V3 = std::array::from_fn(|i| p[1][i] - p[0][i]);
+                        let v: V3 = std::array::from_fn(|i| p[2][i] - p[0][i]);
+                        let n = [
+                            u[1] * v[2] - u[2] * v[1],
+                            u[2] * v[0] - u[0] * v[2],
+                            u[0] * v[1] - u[1] * v[0],
+                        ];
+                        let len = n[0].hypot(n[1]).hypot(n[2]);
+                        let level = if len > 1e-8 {
+                            (0.84 + (-0.24 * n[0] - 0.17 * n[1] + 0.31 * n[2]) / len)
+                                .clamp(0.52, 1.14)
+                        } else {
+                            1.0
+                        };
+                        for c in &mut color[..3] {
+                            *c = (*c as f32 * level).round() as u8;
+                        }
+                    }
+                    view.polygon(p, color);
+                });
+            }
+        });
+    }
+
+    fn render_with(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        draw: impl FnOnce(&mut Raster<'_>),
+    ) {
         let Some(len) = width.checked_mul(height) else {
             return;
         };
@@ -84,6 +139,10 @@ impl SceneRenderer {
                 [r, g, b, 1.0].map(|c| (c * 255.0).round() as u8),
             );
         }
+        draw(&mut view);
+    }
+
+    fn draw_debug_targets(view: &mut Raster<'_>, targets: &[(f32, f32, bool)]) {
         for &(x, y, alive) in targets {
             if !alive
                 || !x.is_finite()
@@ -303,6 +362,10 @@ impl<'a> Raster<'a> {
     }
 
     fn quad(&mut self, points: [V3; 4], color: Color) {
+        self.polygon(points, color);
+    }
+
+    fn polygon<const N: usize>(&mut self, points: [V3; N], color: Color) {
         let view = points.map(|p| self.view(p));
         // Trivial rejection in view-space avoids raster setup for cells that
         // are fully offscreen, without dropping partially visible polygons.
@@ -320,7 +383,7 @@ impl<'a> Raster<'a> {
         // Clip a convex quad against the camera near plane *before* divide.
         let mut clipped = [[0.; 3]; 5];
         let mut len = 0;
-        let mut prev = view[3];
+        let mut prev = view[N - 1];
         for p in view {
             let previous_inside = prev[2] >= NEAR;
             let inside = p[2] >= NEAR;
@@ -342,7 +405,7 @@ impl<'a> Raster<'a> {
         if len < 3 {
             return;
         }
-        let fog = ((view.iter().map(|p| p[2]).sum::<f32>() * 0.25 - 2.) / 22.).clamp(0., 0.82);
+        let fog = ((view.iter().map(|p| p[2]).sum::<f32>() / N as f32 - 2.) / 22.).clamp(0., 0.82);
         let color =
             std::array::from_fn(|i| (color[i] as f32 * (1. - fog) + VOID[i] as f32 * fog) as u8);
         let vertices = clipped.map(|p| self.project(p));
@@ -446,6 +509,35 @@ mod tests {
         trace.to = [9.9, 4.7, 1.4];
         renderer.traces(&mut frame, 160, 96, view, &[trace]);
         assert_ne!(frame, original);
+    }
+
+    #[test]
+    fn world_depth_hides_animated_fighter_behind_cover() {
+        let mut render = SceneRenderer::default();
+        let mut pixels = vec![VOID; 160 * 96];
+        let cam = camera();
+        render.render_fighters(&mut pixels, 160, 96, cam, []);
+        let no_fighters = pixels.clone();
+        let mut pose = EnemyPose {
+            pos: [12.5, 4.5],
+            face: [-1., 0.],
+            lean: 0.12,
+            stride: 1.2,
+            flash: 0.,
+            reload: 0.,
+            plates: [20., 32.],
+            down: 0.,
+        };
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_eq!(pixels, no_fighters);
+        pose.pos[0] = 8.9;
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_ne!(pixels, no_fighters);
+        let upright = pixels.clone();
+        pose.down = 1.;
+        render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
+        assert_ne!(pixels, upright);
+        assert_ne!(pixels, no_fighters);
     }
 
     #[test]

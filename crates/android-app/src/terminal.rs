@@ -9,7 +9,7 @@ use company_game::drill::{Drill, DrillInput};
 use company_ui::{
     dzek_preview::{DzekPreview, PreviewError},
     hud::{self, Controls, Inspector},
-    test_scene::{Camera, SceneRenderer, Trace},
+    test_scene::{Camera, EnemyPose, SceneRenderer, Trace},
     viewmodel::{Foreground, Pose},
     Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH,
 };
@@ -29,7 +29,6 @@ struct AppUi {
     foreground: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
-    targets: Vec<(f32, f32, bool)>,
     traces: Vec<Trace>,
     pixels: Vec<[u8; 4]>,
     columns: Vec<Option<usize>>,
@@ -174,9 +173,18 @@ impl AppUi {
                     lean: input.lean,
                     fire: input.fire,
                     reload: input.reload,
+                    sprint: input.sprint,
+                    jump: input.jump,
+                    treatment: input.treatment,
                 },
                 TICK.as_secs_f32(),
             );
+            self.controls
+                .sync_medical(&drill.medical_telemetry(), input.treatment > 0);
+            let (_, complete, failed) = drill.status();
+            if complete || failed {
+                self.controls.close_med();
+            }
             let events = drill.take_audio();
             if !events.is_empty() && !self.audio_failed {
                 if self.audio.is_none() {
@@ -190,6 +198,9 @@ impl AppUi {
                 }
                 if let Some(mixer) = &mut self.audio {
                     mixer.emit(events.shot, events.reload, events.footsteps);
+                    if let Some(shot) = events.hostile {
+                        mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
+                    }
                 }
             }
         }
@@ -212,8 +223,6 @@ impl AppUi {
                 return;
             }
             let view = drill.view();
-            self.targets.clear();
-            self.targets.extend(drill.targets());
             let camera = Camera {
                 x: view.x,
                 y: view.y,
@@ -222,12 +231,21 @@ impl AppUi {
                 pitch: view.pitch,
                 roll: view.roll,
             };
-            self.scene.render(
+            self.scene.render_fighters(
                 &mut self.pixels,
                 hud::WIDTH,
                 hud::HEIGHT,
                 camera,
-                &self.targets,
+                drill.enemy_frames().map(|a| EnemyPose {
+                    pos: [a.pos.x, a.pos.y],
+                    face: [a.face.x, a.face.y],
+                    lean: a.lean,
+                    stride: a.stride,
+                    flash: a.flash,
+                    reload: a.reload,
+                    plates: a.plates,
+                    down: a.down,
+                }),
             );
             self.traces.clear();
             self.traces.extend(drill.traces().map(|t| Trace {
@@ -256,7 +274,9 @@ impl AppUi {
                 },
             );
             let (loaded, reserve) = drill.ammo();
-            hud::overlay(
+            let (reports, complete, failed) = drill.status();
+            let (overheated, jammed) = drill.weapon_warnings();
+            hud::overlay_trauma(
                 &mut self.pixels,
                 &self.controls,
                 hud::Readout {
@@ -265,6 +285,16 @@ impl AppUi {
                     reserve,
                     contacts: drill.hostile_count(),
                     reload_fraction: drill.reload_progress(),
+                },
+                &drill.medical_telemetry(),
+                &drill.medical_monitor(),
+                hud::Report {
+                    reports,
+                    complete,
+                    failed,
+                    seconds: drill.elapsed(),
+                    overheated,
+                    jammed,
                 },
             );
         } else {
@@ -292,7 +322,6 @@ pub fn run(app: AndroidApp) {
         foreground: Foreground::default(),
         inspect: None,
         dzek: None,
-        targets: Vec::with_capacity(4),
         traces: Vec::with_capacity(4),
         columns: Vec::new(),
         pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
