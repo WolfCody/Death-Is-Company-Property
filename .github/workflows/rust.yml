@@ -62,7 +62,6 @@ jobs:
           path: target/**/apk/*.apk
           if-no-files-found: error
   android-emulator:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/work/guntest-complete-port'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
