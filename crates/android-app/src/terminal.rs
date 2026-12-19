@@ -68,7 +68,12 @@ impl AppUi {
         self.terminal.back();
     }
 
-    fn route(&mut self, event: &InputEvent<'_>, viewport: Option<Viewport>) -> InputStatus {
+    fn route(
+        &mut self,
+        event: &InputEvent<'_>,
+        viewport: Option<Viewport>,
+        landscape: bool,
+    ) -> InputStatus {
         match event {
             InputEvent::MotionEvent(motion) => match motion.action() {
                 MotionAction::Cancel => self.cancel(),
@@ -107,7 +112,11 @@ impl AppUi {
                                 }
                             } else {
                                 if is_down {
-                                    self.controls.down(id, point);
+                                    if landscape {
+                                        self.controls.down(id, point);
+                                    } else {
+                                        self.controls.portrait_down(id, point);
+                                    }
                                 } else {
                                     self.controls.up(id, point);
                                 }
@@ -333,7 +342,8 @@ pub fn run(app: AndroidApp) {
                     )
                 });
                 let live_before = ui.is_live_drill();
-                let status = ui.route(event, view);
+                let landscape = window.as_ref().is_some_and(|w| w.width() > w.height());
+                let status = ui.route(event, view, landscape);
                 if matches!(status, InputStatus::Handled)
                     && (!active || live_before != ui.is_live_drill())
                 {

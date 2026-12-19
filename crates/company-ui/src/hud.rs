@@ -105,6 +105,12 @@ impl Controls {
         }
     }
 
+    pub fn portrait_down(&mut self, id: i32, point: [f32; 2]) {
+        if hit(EXIT, point) {
+            self.down(id, point);
+        }
+    }
+
     pub fn moved(&mut self, id: i32, point: [f32; 2]) {
         if !point.into_iter().all(f32::is_finite) {
             return;
@@ -387,6 +393,20 @@ pub fn inspection_overlay(pixels: &mut [Color], loaded: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portrait_gate_only_captures_the_visible_exit() {
+        let mut h = Controls::default();
+        h.portrait_down(1, [430., 28.]);
+        h.up(1, [430., 28.]);
+        assert!(!h.take_input().fire);
+        h.portrait_down(1, [340., 175.]);
+        h.up(1, [340., 175.]);
+        assert!(!h.take_model());
+        h.portrait_down(1, [270., 29.]);
+        h.up(1, [270., 29.]);
+        assert!(h.take_exit());
+    }
+
     #[test]
     fn inspector_capture_rotates_without_triggering_back_or_leaking_input() {
         let mut h = Controls::default();
