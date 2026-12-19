@@ -27,6 +27,7 @@ pub struct RgbaLayer<'a> {
 pub struct ArenaFrame<'a> {
     /// EGL window rectangle in bottom-left coordinates.
     pub viewport: [i32; 4],
+    pub station: Option<u8>,
     pub internal: [i32; 2],
     pub camera: Camera,
     pub lighting: ArenaLighting,
@@ -42,6 +43,8 @@ pub struct ArenaFrame<'a> {
 #[derive(Default)]
 pub struct ArenaGpu {
     rifle: rifle::Rifle,
+    pistol: rifle::Rifle,
+    station: bool,
     programs: [gl::Id; 3],
     vao: [gl::Id; 3],
     vbo: [gl::Id; 2],
@@ -74,9 +77,14 @@ fn push(buffer: &mut Vec<Vertex>, points: [V3; 3], color: [f32; 4]) {
     }
 }
 
-fn fixed_vertices() -> Vec<Vertex> {
-    let mut buffer = Vec::with_capacity(guntest_map::faces().len() * 6);
-    for face in guntest_map::faces() {
+fn fixed_vertices(station: bool) -> Vec<Vertex> {
+    let faces = if station {
+        wolf_engine::noon::faces()
+    } else {
+        guntest_map::faces()
+    };
+    let mut buffer = Vec::with_capacity(faces.len() * 6);
+    for face in faces {
         let [a, b, c, d] = face.corners;
         push(&mut buffer, [a, b, c], face.color);
         push(&mut buffer, [a, c, d], face.color);
@@ -290,7 +298,8 @@ fn config_texture(id: gl::Id) {
 impl ArenaGpu {
     pub fn new() -> Result<Self, String> {
         let mut this = Self::default();
-        this.rifle = rifle::Rifle::new()?;
+        this.rifle = rifle::Rifle::new(false)?;
+        this.pistol = rifle::Rifle::new(true)?;
         this.programs[0] = program(WORLD_VERT, WORLD_FRAG)?;
         this.programs[1] = program(SCREEN_VERT, POST_FRAG)?;
         this.programs[2] = program(SCREEN_VERT, RGBA_FRAG)?;
@@ -337,7 +346,7 @@ impl ArenaGpu {
         for texture in this.textures {
             config_texture(texture);
         }
-        let fixed = fixed_vertices();
+        let fixed = fixed_vertices(false);
         this.static_vertices = fixed.len() as i32;
         bind_attributes(this.vao[0], this.vbo[0]);
         upload(&fixed, gl::STATIC);
@@ -465,6 +474,7 @@ impl ArenaGpu {
     pub fn render(&mut self, frame: ArenaFrame<'_>) -> Result<(), String> {
         let ArenaFrame {
             viewport,
+            station,
             internal: [w, h],
             camera,
             lighting,
@@ -476,11 +486,25 @@ impl ArenaGpu {
             foreground,
             hud,
         } = frame;
+        if self.station != station.is_some() {
+            self.station = station.is_some();
+            let fixed = fixed_vertices(self.station);
+            self.static_vertices = fixed.len() as i32;
+            bind_attributes(self.vao[0], self.vbo[0]);
+            upload(&fixed, gl::STATIC);
+        }
         self.target([w, h])?;
         let view = basis(camera);
         let fy = 1.376_381_9;
         let scale = [fy * h as f32 / w as f32, fy];
         dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
+        if let Some(missing) = station {
+            for f in wolf_engine::noon::loot_faces(missing) {
+                let [a, b, c, d] = f.corners;
+                push(&mut self.dynamic, [a, b, c], f.color);
+                push(&mut self.dynamic, [a, c, d], f.color);
+            }
+        }
         // Programs, attachments and vertex buffers created and validated above;
         // no foreign pointer is retained and counts refer to current uploads.
         unsafe {
@@ -501,7 +525,9 @@ impl ArenaGpu {
             gl::glUniform1f(self.world_uniforms[6], lighting.muzzle_flash.clamp(0., 1.));
             // The donor's opaque static quads are authored CCW; cull their
             // backfaces to avoid running the cement shader on hidden faces.
-            gl::glEnable(gl::CULL);
+            if !self.station {
+                gl::glEnable(gl::CULL);
+            }
             gl::glBindVertexArray(self.vao[0]);
             gl::glDrawArrays(gl::TRI, 0, self.static_vertices);
             gl::glDisable(gl::CULL);
@@ -512,7 +538,11 @@ impl ArenaGpu {
                 gl::glDrawArrays(gl::TRI, 0, self.dynamic.len() as i32);
             }
         }
-        self.rifle.draw(foreground, view, scale);
+        if self.station {
+            self.pistol.draw(foreground, view, scale);
+        } else {
+            self.rifle.draw(foreground, view, scale);
+        }
         self.clear_window(viewport);
         bind_texture(self.textures[0]);
         // Fullscreen triangle samples the offscreen texture; all 3D has happened.

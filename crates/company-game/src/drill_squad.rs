@@ -240,7 +240,13 @@ impl Agent {
         let Some(t) = self.memory else {
             if diff(self.goal, self.pos).length() < 0.45 {
                 self.patrol = (self.patrol + 5) % POSTS.len();
-                self.goal = POSTS[self.patrol];
+                for _ in 0..POSTS.len() {
+                    if g.can_occupy(POSTS[self.patrol], 0.23) {
+                        self.goal = POSTS[self.patrol];
+                        break;
+                    }
+                    self.patrol = (self.patrol + 1) % POSTS.len();
+                }
             }
             return;
         };
@@ -288,6 +294,7 @@ impl Agent {
 pub(super) struct Squad {
     pub team: [Agent; COUNT],
     pub patient: Condition,
+    pub(super) station: bool,
     pub time: f32,
     pub cleared: bool,
     pub reports: u32,
@@ -302,6 +309,7 @@ impl Default for Squad {
         Self {
             team: std::array::from_fn(Agent::new),
             patient: Condition::default(),
+            station: false,
             time: 0.,
             cleared: false,
             reports: 0,
@@ -343,8 +351,17 @@ impl Squad {
         sprint: bool,
         sound: Option<NoiseStimulus>,
     ) {
-        let grid = GridCollision::arena();
-        if !self.cleared && self.patient.vitality() > 0 {
+        let grid = if self.station {
+            GridCollision::new(
+                guntest_map::WIDTH,
+                guntest_map::HEIGHT,
+                wolf_engine::noon::collision_grid(),
+            )
+            .unwrap()
+        } else {
+            GridCollision::arena()
+        };
+        if (!self.cleared || self.station) && self.patient.vitality() > 0 {
             self.time += dt;
         }
         let peers = self.team;
@@ -352,7 +369,7 @@ impl Squad {
         let radio = self
             .contact
             .filter(|&(_, t)| self.time - t < 1.35 && self.time - t > 0.37);
-        if !self.cleared {
+        if !self.cleared || self.station {
             self.patient.step(dt, sprint && speed > 1.);
         }
         let noise = sound.filter(|n| n.intensity > 0.85 || self.time >= self.last_noise);
@@ -550,7 +567,7 @@ impl Squad {
             }
         }
         self.cleared = standing == 0 && self.patient.vitality() > 0;
-        if self.cleared {
+        if self.cleared && !self.station {
             self.patient.cancel();
         }
     }

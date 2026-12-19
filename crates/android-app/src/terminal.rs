@@ -102,6 +102,7 @@ struct AppUi {
     alpha: f32,
     scene: SceneRenderer,
     foreground: Foreground,
+    pistol: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
     traces: Vec<Trace>,
@@ -366,12 +367,15 @@ impl AppUi {
             self.controls
                 .sync_medical(&drill.medical_telemetry(), input.treatment > 0);
             let (_, complete, failed) = drill.status();
-            if complete || failed {
+            if (complete && drill.station().is_none()) || failed {
                 self.controls.close_med();
             }
             let audio = drill.take_audio();
             if audio.shot {
                 self.previous = None;
+            }
+            if failed && drill.station().is_some() {
+                self.back();
             }
             audio
         } else {
@@ -384,6 +388,8 @@ impl AppUi {
             return;
         };
         let CameraSample { camera, weapon } = self.sample(drill);
+        self.scene
+            .set_station(drill.station().map(|(_, missing)| missing));
         self.scene.render_fighters_lit(
             &mut self.pixels,
             width,
@@ -414,8 +420,12 @@ impl AppUi {
         }));
         self.scene
             .traces(&mut self.pixels, width, height, camera, &self.traces);
-        self.foreground
-            .render(&mut self.pixels, width, height, weapon);
+        let model = if drill.station().is_some() {
+            &mut self.pistol
+        } else {
+            &mut self.foreground
+        };
+        model.render(&mut self.pixels, width, height, weapon);
         if self.terminal.settings().bodycam {
             self.scene.bodycam(
                 &mut self.pixels,
@@ -459,7 +469,7 @@ impl AppUi {
                 kills: drill.kills(),
                 nearest: drill.nearest_hostile(),
                 sight: drill.sight(),
-                complete,
+                complete: complete && drill.station().is_none(),
                 failed,
                 seconds: drill.elapsed(),
                 overheated,
@@ -514,6 +524,7 @@ impl AppUi {
             controls: Controls::default(),
             scene: SceneRenderer::default(),
             foreground: Foreground::gun_test(),
+            pistol: Foreground::makarov(),
             inspect: None,
             dzek: None,
             traces: Vec::with_capacity(4),
@@ -604,6 +615,7 @@ impl GpuWindow {
             let size = [hud::WIDTH as i32, hud::HEIGHT as i32];
             self.scene.render(ArenaFrame {
                 viewport,
+                station: d.station().map(|(_, missing)| missing),
                 internal: [1280, 576],
                 camera,
                 lighting: ArenaLighting {
@@ -662,7 +674,19 @@ pub fn run(app: AndroidApp) {
     let preferences_dir = app.internal_data_path();
     if let Some(dir) = &preferences_dir {
         ui.terminal.set_settings(crate::preferences::load(dir));
+        match crate::payroll_save::load(dir) {
+            Ok(save) => {
+                ui.readout.debt = save.debt;
+                ui.terminal.cash = save.cash;
+                ui.payroll = save;
+            }
+            Err(e) => {
+                ui.terminal.save_error = true;
+                log::warn!("Payroll checkpoint could not load: {e}");
+            }
+        }
     }
+    let mut saved = ui.payroll.clone();
     // Decode the shared banks away from the first trigger/footstep.
     if ui.terminal.settings().sfx {
         let _ = std::thread::Builder::new()
@@ -874,6 +898,7 @@ pub fn run(app: AndroidApp) {
             while accumulated >= TICK {
                 #[cfg(feature = "device-smoke")]
                 let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
+                let pistol = ui.drill.as_ref().is_some_and(|d| d.station().is_some());
                 let events = ui.step_batch((accumulated.as_nanos() / TICK.as_nanos()) as u32);
                 #[cfg(feature = "device-smoke")]
                 {
@@ -882,6 +907,12 @@ pub fn run(app: AndroidApp) {
                     }
                     if events.shot {
                         log::warn!("COMPANY_SMOKE shot");
+                        if pistol {
+                            if let Some(d) = &ui.drill {
+                                let (loaded, reserve) = d.ammo();
+                                log::warn!("COMPANY_SMOKE pm {loaded} {reserve}");
+                            }
+                        }
                     }
                     if events.reload & 1 != 0 {
                         log::warn!("COMPANY_SMOKE reload");
@@ -898,7 +929,7 @@ pub fn run(app: AndroidApp) {
                         }
                     }
                     if let Some(mixer) = &mut audio {
-                        mixer.emit(events.shot, events.reload, events.footsteps);
+                        mixer.emit(events.shot, events.reload, events.footsteps, pistol);
                         if let Some(shot) = events.hostile {
                             mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
                         }
@@ -916,6 +947,21 @@ pub fn run(app: AndroidApp) {
                 audio = None;
                 audio_failed = false;
             }
+        }
+        if ui.payroll != saved {
+            if let Some(dir) = &preferences_dir {
+                match crate::payroll_save::store(dir, &ui.payroll) {
+                    Ok(()) => ui.terminal.save_error = false,
+                    Err(e) => {
+                        ui.terminal.save_error = true;
+                        log::warn!("Payroll save: {e}");
+                    }
+                }
+            } else {
+                ui.terminal.save_error = true;
+            }
+            saved = ui.payroll.clone();
+            redraw = true;
         }
         ui.alpha = accumulated.as_secs_f32() / TICK.as_secs_f32();
         clock = now;

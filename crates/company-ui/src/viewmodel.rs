@@ -24,6 +24,7 @@ pub struct Pose {
 #[derive(Default)]
 pub struct Foreground {
     field: bool,
+    pm: bool,
     depth: Vec<f32>,
     depth_size: (usize, usize),
     dirty_depth: Option<Bounds>,
@@ -67,6 +68,14 @@ impl Foreground {
         }
     }
 
+    pub fn makarov() -> Self {
+        Self {
+            field: true,
+            pm: true,
+            ..Default::default()
+        }
+    }
+
     /// Draw over opaque CPU-world pixels or into a cleared premultiplied RGBA
     /// overlay. The latter can be sampled with ONE, ONE_MINUS_SRC_ALPHA.
     pub fn render(
@@ -98,7 +107,9 @@ impl Foreground {
         {
             return false;
         }
-        let Ok(mesh) = (if self.field {
+        let Ok(mesh) = (if self.pm {
+            wf516::pm::mesh()
+        } else if self.field {
             wf516::field_mesh()
         } else {
             wf516::mesh()
@@ -126,10 +137,13 @@ impl Foreground {
                 self.transformed
                     .resize(self.representatives.len(), [0.0; 3]);
             }
-            if mesh
-                .pose_into(pose.reload, pose.bolt, &mut self.posed)
-                .is_err()
-            {
+            let result = if self.pm {
+                wf516::pm::pose_into(pose.reload, pose.bolt, &mut self.posed)
+            } else {
+                mesh.pose_into(pose.reload, pose.bolt, &mut self.posed)
+                    .map(|_| ())
+            };
+            if result.is_err() {
                 return false;
             }
             self.latest = Some(key);

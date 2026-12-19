@@ -40,10 +40,15 @@ pub use guntest_trace::Trace;
 #[derive(Default)]
 pub struct SceneRenderer {
     depth: Vec<f32>,
+    station: Option<u8>,
     post_scratch: Vec<Color>,
 }
 
 impl SceneRenderer {
+    pub fn set_station(&mut self, missing: Option<u8>) {
+        self.station = missing;
+    }
+
     /// Overwrites the image with a depth-tested perspective view. Active
     /// dummies are simple world-space volumes; they cannot occupy HUD space
     /// when obstructed by an arena wall. Scratch depth storage is reused.
@@ -157,7 +162,16 @@ impl SceneRenderer {
         self.depth.fill(0.);
         let mut view = Raster::new(pixels, &mut self.depth, width, height, camera);
 
-        for face in guntest_map::faces() {
+        let faces = if self.station.is_some() {
+            wolf_engine::noon::faces()
+        } else {
+            guntest_map::faces()
+        };
+        let loot = self
+            .station
+            .into_iter()
+            .flat_map(wolf_engine::noon::loot_faces);
+        for face in faces.iter().chain(loot) {
             let [r, g, b, material] = face.color;
             let [a, b0, c, d] = face.corners;
             let n = guntest_light::normal([a, b0, c]);

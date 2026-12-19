@@ -177,7 +177,9 @@ impl Drill {
         if self.health() == 0 {
             return;
         }
-        if input.treatment == -1 || (!self.squad.cleared && !self.weapon.is_reloading()) {
+        if input.treatment == -1
+            || ((!self.squad.cleared || self.shift.is_some()) && !self.weapon.is_reloading())
+        {
             let already_treating = self.squad.patient.treating();
             self.squad.patient.request(input.treatment);
             if !already_treating && self.squad.patient.treating() {
@@ -249,7 +251,7 @@ impl Drill {
             self.lean = take;
         }
 
-        let busy = self.squad.patient.treating() || self.squad.cleared;
+        let busy = self.squad.patient.treating() || (self.squad.cleared && self.shift.is_none());
         self.light = input.light;
         let old = self.weapon_frame.reload_progress;
         if input.reload && !busy && self.weapon.start_reload().is_ok() {
@@ -560,9 +562,13 @@ impl Drill {
         let end = eye + forward * d;
         // Use the same transform as the rendered model. If the muzzle
         // would protrude through cover, pull the cosmetic trail inside it.
-        let socket = wolf_engine::wf516::field_mesh()
-            .map(|m| m.muzzle_socket)
-            .unwrap_or([2.5856, 0.0, 0.0]);
+        let socket = if self.shift.is_some() {
+            wolf_engine::wf516::pm::MUZZLE
+        } else {
+            wolf_engine::wf516::field_mesh()
+                .map(|m| m.muzzle_socket)
+                .unwrap_or([2.5856, 0., 0.])
+        };
         let camera = self.view();
         let (right, forward) = basis(camera.yaw);
         let eye = Vec2::new(camera.x, camera.y);
@@ -585,7 +591,7 @@ impl Drill {
         });
         self.next_trace = (self.next_trace + 1) % self.traces.len();
         if let Some(i) = nearest.filter(|_| best <= ceiling_or_floor) {
-            let damage = 18;
+            let damage = if self.shift.is_some() { 14 } else { 18 };
             self.squad.hit(i, damage, view.z + pitch * best);
         }
     }
