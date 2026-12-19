@@ -8,7 +8,10 @@ pub use wolf_engine::guntest_map::{HEIGHT, WIDTH};
 pub const CEILING: f32 = 3.45;
 pub const TARGET_HEIGHT: f32 = 1.80;
 pub const TARGET_RADIUS: f32 = 0.30;
-pub const SPAWN: Vec2 = Vec2::new(guntest_map::SPAWN.0 as f32 + 0.5, guntest_map::SPAWN.1 as f32 + 0.5);
+pub const SPAWN: Vec2 = Vec2::new(
+    guntest_map::SPAWN.0 as f32 + 0.5,
+    guntest_map::SPAWN.1 as f32 + 0.5,
+);
 const EYE: f32 = 1.65;
 const BODY_RADIUS: f32 = 0.25;
 const EYE_RADIUS: f32 = 0.09;
@@ -91,7 +94,11 @@ impl Default for Drill {
     fn default() -> Self {
         let mut arena = Arena::default();
         for (i, &wall) in guntest_map::collision_grid().iter().enumerate() {
-            arena.set(i % WIDTH, i / WIDTH, if wall { Cell::Wall } else { Cell::Floor });
+            arena.set(
+                i % WIDTH,
+                i / WIDTH,
+                if wall { Cell::Wall } else { Cell::Floor },
+            );
         }
         Self {
             arena,
@@ -104,7 +111,7 @@ impl Default for Drill {
                     brain,
                 }
             }),
-            yaw: core::f32::consts::FRAC_PI_2,
+            yaw: 0.0,
             pitch: 0.0,
             lean: 0.0,
             reload_remaining: 0.0,
@@ -115,7 +122,7 @@ impl Default for Drill {
             mass: Body::default(),
             held_weapon: {
                 let mut m = DzekMotion::default();
-                m.prime(core::f32::consts::FRAC_PI_2, 0.0);
+                m.prime(0.0, 0.0);
                 m
             },
             next_trace: 0,
@@ -392,7 +399,7 @@ fn axis(x: f32) -> f32 {
 
 fn basis(yaw: f32) -> (Vec2, Vec2) {
     let (sin, cos) = yaw.sin_cos();
-    (Vec2::new(-sin, cos), Vec2::new(cos, sin))
+    (Vec2::new(cos, -sin), Vec2::new(sin, cos))
 }
 
 fn slide(arena: &Arena, mut p: Vec2, delta: Vec2) -> Vec2 {
@@ -473,7 +480,7 @@ mod tests {
             24,
         );
         assert_eq!(drill.player.position, SPAWN);
-        assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
         assert!(drill.view().roll > 0.13);
         run(
             &mut drill,
@@ -483,7 +490,7 @@ mod tests {
             },
             30,
         );
-        assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
         assert!(drill.view().roll < -0.13);
         run(&mut drill, DrillInput::default(), 20);
         assert_eq!(drill.view().x, SPAWN.x);
@@ -497,8 +504,8 @@ mod tests {
         run(
             &mut drill,
             DrillInput {
-                lean: 1.0,
-                strafe: 1.0,
+                lean: -1.0,
+                strafe: -1.0,
                 forward: 1.0,
                 ..DrillInput::default()
             },
@@ -506,7 +513,7 @@ mod tests {
         );
         let view = drill.view();
         assert!(view.x >= 11.0 + EYE_RADIUS);
-        assert!(view.roll < 0.10);
+        assert!(view.roll.abs() < 0.10);
         assert!(drill.player.position.x > 11.0 + BODY_RADIUS);
         assert!(drill.player.position.y > 5.0);
         assert!(disc_clear(
@@ -668,6 +675,10 @@ mod tests {
         );
         assert!((d.view().yaw - before.yaw - 0.24).abs() < 1.0e-6);
         assert!(d.weapon_motion().yaw < 0.);
+        assert!(
+            d.view().x > before.x,
+            "turning right from spawn moves toward +X"
+        );
         for _ in 0..10 {
             d.step(
                 DrillInput {

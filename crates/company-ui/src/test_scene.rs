@@ -10,7 +10,7 @@ const VOID: Color = [11, 15, 19, 255];
 const TARGET: Color = [202, 144, 63, 255];
 
 /// X/Y are arena coordinates; Z is altitude. Angles are in radians.
-/// Yaw zero faces +X, positive yaw turns toward +Y; positive pitch looks up.
+/// As in Dungeon, yaw zero faces +Y and +X is to the right; positive pitch looks up.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub x: f32,
@@ -210,8 +210,8 @@ impl<'a> Raster<'a> {
         let (sy, cy) = camera.yaw.sin_cos();
         let (sp, cp) = camera.pitch.sin_cos();
         let (sr, cr) = camera.roll.sin_cos();
-        let r = [-sy, cy, 0.];
-        let u = [-sp * cy, -sp * sy, cp];
+        let r = [cy, -sy, 0.];
+        let u = [-sp * sy, -sp * cy, cp];
         Self {
             pixels,
             depth,
@@ -221,7 +221,7 @@ impl<'a> Raster<'a> {
             origin: [camera.x, camera.y, camera.z],
             right: std::array::from_fn(|i| r[i] * cr + u[i] * sr),
             up: std::array::from_fn(|i| u[i] * cr - r[i] * sr),
-            forward: [cp * cy, cp * sy, sp],
+            forward: [cp * sy, cp * cy, sp],
         }
     }
 
@@ -404,10 +404,26 @@ mod tests {
             x: 7.5,
             y: 4.5,
             z: 1.35,
-            yaw: 0.,
+            yaw: std::f32::consts::FRAC_PI_2,
             pitch: 0.,
             roll: 0.,
         }
+    }
+
+    #[test]
+    fn original_map_is_not_mirrored_from_spawn() {
+        let cam = Camera {
+            x: 13.5,
+            y: 2.5,
+            z: 1.65,
+            yaw: 0.,
+            pitch: 0.,
+            roll: 0.,
+        };
+        let r = Raster::new(&mut [], &mut [], 480, 216, cam);
+        // The painted wall at X≈16 belongs to the right side of the entry lane.
+        let stencil = r.project(r.view([15.95, 4.7, 1.65]));
+        assert!(stencil[0] > 240.);
     }
 
     #[test]
@@ -485,7 +501,7 @@ mod tests {
             x: 9.99,
             y: 4.5,
             z: 1.35,
-            yaw: 0.7,
+            yaw: std::f32::consts::FRAC_PI_2 - 0.7,
             pitch: 0.,
             roll: 0.,
         };
