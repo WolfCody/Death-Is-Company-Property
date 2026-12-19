@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stand-alone GuNTest reproduction. Occupancy is ported from Dungeon
 //! 67b76d483e4ad699a2cfa793d67c8b5344999dcd; never edits a salvage contract.
+use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig, WALK_SPEED};
 use wolf_engine::{raycast, Arena, BodyPart, Cell, FireResult, HostileBrain, Operator, Vec2};
 
 pub const WIDTH: usize = 27;
@@ -114,6 +115,8 @@ pub struct Drill {
     audio: DrillAudio,
     gait_distance: f32,
     traces: [Option<DrillTrace>; 4],
+    mass: Body,
+    held_weapon: DzekMotion,
     next_trace: usize,
 }
 
@@ -151,6 +154,12 @@ impl Default for Drill {
             audio: DrillAudio::default(),
             gait_distance: 0.0,
             traces: [None; 4],
+            mass: Body::default(),
+            held_weapon: {
+                let mut m = DzekMotion::default();
+                m.prime(core::f32::consts::FRAC_PI_2, 0.0);
+                m
+            },
             next_trace: 0,
         }
     }
@@ -179,12 +188,16 @@ impl Drill {
         self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.38, 1.38);
         let (right, forward) = basis(self.yaw);
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
-        let delta =
-            dir * (dt * 3.1 * self.player.injuries.movement_scale() / dir.length().max(1.0));
+        let target =
+            dir * (WALK_SPEED * self.player.injuries.movement_scale() / dir.length().max(1.0));
+        let delta = self.mass.drive(target, dt);
         let old_position = self.player.position;
         self.player.position = slide(&self.arena, old_position, delta);
+        let moved = self.player.position - old_position;
+        let speed = self.mass.settle(delta, moved, right, dt);
+        self.held_weapon.advance(self.yaw, self.pitch, dt, speed);
         // Use actual metres travelled, not stick motion against a wall.
-        self.gait_distance += (self.player.position - old_position).length();
+        self.gait_distance += moved.length();
         if self.gait_distance >= 1.06 {
             self.gait_distance -= 1.06;
             self.audio.footsteps = self.audio.footsteps.saturating_add(1);
@@ -217,6 +230,7 @@ impl Drill {
         if input.fire && weapon.fire() == FireResult::Fired {
             self.visual_bolt_left = 0.050;
             self.audio.shot = true;
+            self.held_weapon.shot();
             self.fire();
         }
         let eye = self.eye().0;
@@ -236,14 +250,29 @@ impl Drill {
 
     pub fn view(&self) -> DrillView {
         let (p, reach) = self.eye();
+        let (lift, bank) = self.mass.camera_offsets();
         DrillView {
             x: p.x,
             y: p.y,
-            z: EYE - reach.abs() * 0.08,
+            z: EYE - reach.abs() * 0.08 + lift,
             yaw: self.yaw,
             pitch: self.pitch,
-            roll: reach * (0.145 / LEAN_MAX),
+            roll: reach * (0.145 / LEAN_MAX) + bank,
         }
+    }
+
+    pub fn weapon_motion(&self) -> Offsets {
+        self.held_weapon.offsets()
+    }
+
+    pub fn suspend_motion(&mut self) {
+        self.mass = Body::default();
+        self.held_weapon = DzekMotion::default();
+        self.held_weapon.prime(self.yaw, self.pitch);
+        self.lean = 0.0;
+        self.visual_bolt_left = 0.0;
+        self.traces.fill(None);
+        self.audio = DrillAudio::default();
     }
 
     pub fn cell(&self, x: i32, y: i32) -> Cell {
@@ -351,21 +380,22 @@ impl Drill {
         };
         let d = best.min(ceiling_or_floor).max(0.0);
         let end = eye + forward * d;
-        // Camera-space muzzle of the authored WF516 hip pose, pulled back
-        // toward the eye when cover is closer than the foreground model.
-        let (sin_pitch, cos_pitch) = view.pitch.sin_cos();
-        let depth = (d * 0.82 / cos_pitch.max(0.01)).min(3.0);
-        let factor = depth / 3.0;
-        let (sin_lean, cos_lean) = (view.roll * 0.45).sin_cos();
-        let side = (0.298 * cos_lean + 0.357 * sin_lean) * factor;
-        let up = (0.298 * sin_lean - 0.357 * cos_lean) * factor;
-        let start = eye + forward * (depth * cos_pitch - up * sin_pitch) + right * side;
+        // Use the same transform as the rendered model. If the muzzle
+        // would protrude through cover, pull the cosmetic trail inside it.
+        let socket = wolf_engine::wf516::mesh()
+            .map(|m| m.muzzle_socket)
+            .unwrap_or([2.5856, 0.0, 0.0]);
+        let local = Wf516Rig::new(self.weapon_motion(), view.roll).point(socket);
+        let (sp, cp) = view.pitch.sin_cos();
+        let (sr, cr) = view.roll.sin_cos();
+        let side = local[0] * cr - local[1] * sr;
+        let up = local[0] * sr + local[1] * cr;
+        let along = local[2] * cp - up * sp;
+        let vertical = local[2] * sp + up * cp;
+        let clip = (d * 0.82 / along.max(0.01)).clamp(0.0, 1.0);
+        let start = eye + (forward * along + right * side) * clip;
         self.traces[self.next_trace] = Some(DrillTrace {
-            from: [
-                start.x,
-                start.y,
-                view.z + depth * sin_pitch + up * cos_pitch,
-            ],
+            from: [start.x, start.y, view.z + vertical * clip],
             to: [end.x, end.y, (view.z + pitch * d).clamp(0.0, CEILING)],
             age: 0.0,
             impact: nearest.is_some() || wall.is_some() || ceiling_or_floor <= 40.0,
@@ -653,5 +683,40 @@ mod tests {
             drill.step(DrillInput::default(), 1. / 60.);
         }
         assert!(drill.traces().next().is_none());
+    }
+
+    #[test]
+    fn gun_lags_but_aim_turns_immediately_and_pause_clears_momentum() {
+        let mut d = Drill::default();
+        let before = d.view();
+        let dt = 1. / 60.;
+        d.step(
+            DrillInput {
+                look_x: 0.24,
+                forward: 1.,
+                ..Default::default()
+            },
+            dt,
+        );
+        assert!((d.view().yaw - before.yaw - 0.24).abs() < 1.0e-6);
+        assert!(d.weapon_motion().yaw < 0.);
+        for _ in 0..10 {
+            d.step(
+                DrillInput {
+                    forward: 1.,
+                    ..Default::default()
+                },
+                dt,
+            );
+        }
+        let moving = d.view();
+        d.step(DrillInput::default(), dt);
+        assert!(d.view().y > moving.y);
+        d.suspend_motion();
+        let still = d.view();
+        d.step(DrillInput::default(), dt);
+        assert_eq!(d.view().y, still.y);
+        assert_eq!(d.view().yaw, still.yaw);
+        assert_eq!(d.weapon_motion().yaw, 0.0);
     }
 }

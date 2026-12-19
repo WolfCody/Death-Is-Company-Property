@@ -15,3 +15,4 @@ pub use injury::{BodyPart, InjuryState};
 pub use math::Vec2;
 pub use operator::{Operator, OperatorId};
 pub mod wf516;
+pub mod dzek_motion;

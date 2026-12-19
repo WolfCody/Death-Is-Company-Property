@@ -55,6 +55,9 @@ impl AppUi {
     fn cancel(&mut self) {
         self.terminal.cancel();
         self.controls.cancel();
+        if let Some(drill) = &mut self.drill {
+            drill.suspend_motion();
+        }
         if let Some(inspect) = &mut self.inspect {
             inspect.cancel();
         }
@@ -127,7 +130,7 @@ impl AppUi {
                                 if self.controls.take_exit() {
                                     self.back();
                                 } else if self.controls.take_model() {
-                                    self.controls.cancel();
+                                    self.cancel();
                                     self.inspect = Some(Inspector::default());
                                 }
                             }
@@ -255,6 +258,7 @@ impl AppUi {
                     reload: drill.reload_progress(),
                     bolt: drill.bolt_progress(),
                     roll: view.roll,
+                    motion: drill.weapon_motion(),
                 },
             );
             let (loaded, reserve) = drill.ammo();
