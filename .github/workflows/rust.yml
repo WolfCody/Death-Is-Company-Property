@@ -47,6 +47,15 @@ jobs:
           fi
       - name: Build pure-Rust Android APK
         run: cargo apk build --package company-android --target aarch64-linux-android
+      - name: Verify landscape in the packaged Android manifest
+        shell: bash
+        run: |
+          apk="$(find target -type f -path '*/apk/*.apk' -print -quit)"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -n "$apk" && test -x "$aapt"
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > /tmp/company-manifest.txt
+          # Android's enum value 6 is sensorLandscape (both landscape orientations).
+          grep -Ei 'android:screenOrientation.*0x0*6$' /tmp/company-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
           name: death-is-company-property-arm64-debug

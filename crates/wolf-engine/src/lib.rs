@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod operator_models;
 pub mod arena;
+pub mod guntest_map;
 pub mod combat;
 pub mod injury;
 pub mod math;

@@ -227,12 +227,6 @@ impl AppUi {
                 hud::WIDTH,
                 hud::HEIGHT,
                 camera,
-                |x, y| {
-                    matches!(
-                        drill.cell(x, y),
-                        wolf_engine::Cell::Wall | wolf_engine::Cell::Void
-                    )
-                },
                 &self.targets,
             );
             self.traces.clear();

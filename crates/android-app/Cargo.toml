@@ -28,5 +28,8 @@ target_sdk_version = 35
 [package.metadata.android.application]
 label = "Death Is Company Property"
 
+[package.metadata.android.application.activity]
+orientation = "sensorLandscape"
+
 [lints]
 workspace = true
