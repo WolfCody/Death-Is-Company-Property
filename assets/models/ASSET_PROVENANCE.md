@@ -30,3 +30,23 @@ The Dungeon source repository is GPL-3.0-or-later for code. Asset provenance is 
 - The generator preserves each operator's distinct fur, trim, uniform, eye and armor palette, head/ears, gear, tail and low-poly silhouette. This is a real mesh generator port, not seven placeholder labels or a screenshot texture.
 - The module is exposed by `wolf-engine`; runtime scene spawning, animation/rig integration and Android rendering still need to be connected and verified. No claim is made that the operators are already visible in the APK.
 - Owner confirmed these operator models are paid assets and explicitly requested their transfer to this project.
+
+## WF516 “Dzek”
+The original Rust geometry and visual reload curves are compiled in
+`wolf_engine::wf516`. They come from RUST_COOL_Dungeon at
+`67b76d483e4ad699a2cfa793d67c8b5344999dcd`:
+`rust/crates/dungeon-render/src/viewmodel/wf516.rs`, with the minimal
+mesh and animation helpers from `viewmodel.rs` and the first-person
+Black Wolf Dzek grip fit from `viewmodel/black_wolf_dzek.rs`.
+These source files are GPL-3.0-or-later. The reference snapshot under
+`ports/guntest-reference` and the existing Dzek arm mesh and atlas
+are unchanged. This is the original procedural in-game model, not a
+mesh regenerated from a screenshot or the separately stored old AK OBJ.
+
+The module exposes a cached model-space mesh and allocation-free pose
+writing into renderer-owned memory. It retains the original geometry,
+colors, UV selectors, hand anchors, magazine pivot, optic alignment
+height and muzzle socket. The station renderer still needs to consume
+the mesh and implement the original metal/optic material selectors and
+Dzek atlas sampling. No gameplay, Android entry point or other model is
+changed by this port.

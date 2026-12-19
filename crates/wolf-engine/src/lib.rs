@@ -14,3 +14,4 @@ pub use combat::{FireResult, Weapon, WeaponSpec};
 pub use injury::{BodyPart, InjuryState};
 pub use math::Vec2;
 pub use operator::{Operator, OperatorId};
+pub mod wf516;
