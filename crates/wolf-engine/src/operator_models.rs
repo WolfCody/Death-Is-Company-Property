@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Field unit. Local coordinates in centimetres, facing -Y, feet at Z=0.
-//! Built once at inspection entry and uploaded as a single unindexed VBO.
-//! The two spare UV channels are tail weight and emissive mask.
+//! Owner-authored low-poly operator models, adapted to Wolf Engine.
+//! Geometry is exposed as typed, renderer-neutral vertices; no Dungeon VBO layout,
+//! shader packet, campaign type, or Android bridge is required. Coordinates are
+//! metres, facing -Y, with feet at Z=0.
 type P = [f32; 3];
 type Ink = u32;
 const BLACK: Ink = 0x0b0910;
@@ -57,7 +58,37 @@ impl Species {
     }
 }
 
-struct Mesh(Vec<f32>);
+/// Default field operator for the first playable contract. The other owned
+/// appearances remain optional roster entries and are not spawned automatically.
+pub const DEFAULT_PLAYER_MODEL: Species = Species::Wolf;
+
+/// Renderer-neutral vertex emitted by the operator mesh generator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct OperatorVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// Smooth weight used by future tail/cloth animation, in [0, 1].
+    pub tail_weight: f32,
+    /// Marks emissive details such as eyes without coupling to a shader encoding.
+    pub emissive: bool,
+    /// Normalized source palette color and alpha.
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperatorMesh {
+    species: Species,
+    vertices: Box<[OperatorVertex]>,
+}
+
+impl OperatorMesh {
+    pub fn species(&self) -> Species { self.species }
+    pub fn vertices(&self) -> &[OperatorVertex] { &self.vertices }
+    pub fn triangle_count(&self) -> usize { self.vertices.len() / 3 }
+}
+
+struct Mesh(Vec<OperatorVertex>);
 fn dim(c: Ink) -> Ink {
     ((c & 0xfcfcfc) >> 2) * 3
 }
@@ -75,14 +106,17 @@ impl Mesh {
         if l < 1e-5 {
             return;
         }
-        let rgb = [16, 8, 0].map(|i| ((ink >> i) & 255) as f32 / 255.);
+        let color = [16, 8, 0].map(|i| ((ink >> i) & 255) as f32 / 255.);
+        let normal = n.map(|x| x / l);
+        let emissive = ink >> 24 != 0;
         for p in [a, b, c] {
-            self.0.extend(p.map(|x| x * 0.01));
-            self.0.extend(n.map(|x| x / l));
-            self.0
-                .extend([((p[1] - 21.) / 43.).clamp(0., 1.), (ink >> 24) as f32]);
-            self.0.extend(rgb);
-            self.0.push(1.);
+            self.0.push(OperatorVertex {
+                position: p.map(|x| x * 0.01),
+                normal,
+                tail_weight: ((p[1] - 21.) / 43.).clamp(0., 1.),
+                emissive,
+                color: [color[0], color[1], color[2], 1.0],
+            });
         }
     }
 
@@ -728,47 +762,74 @@ impl Mesh {
 pub(crate) const LENS_HEIGHT: f32 = 1.25;
 pub(crate) const LENS_FRONT: f32 = 0.27;
 
-pub fn body(kind: Species) -> Vec<f32> {
-    let mut mesh = Mesh(Vec::with_capacity(4500 * 36));
+/// Build one appearance on demand. The first contract uses only
+/// [DEFAULT_PLAYER_MODEL]; other purchased appearances remain selectable later.
+pub fn body(kind: Species) -> OperatorMesh {
+    let mut mesh = Mesh(Vec::with_capacity(4500 * 3));
     mesh.gear(kind);
     mesh.tail(kind);
     mesh.mantle(kind);
     mesh.head(kind);
-    mesh.0
+    OperatorMesh {
+        species: kind,
+        vertices: mesh.0.into_boxed_slice(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn complete_unit_fits_the_android_inspector() {
+    fn complete_owned_roster_builds_renderer_neutral_meshes() {
         let mut shapes = std::collections::BTreeSet::new();
         for id in 1..=7 {
-            let data = body(Species::from_id(id).unwrap());
-            for side in [-1., 1.] {
-                let sole = data
-                    .chunks_exact(12)
-                    .filter(|v| v[2] == 0. && v[0] * side > 0.)
+            let species = Species::from_id(id).unwrap();
+            let data = body(species);
+            let vertices = data.vertices();
+            assert_eq!(data.species(), species);
+            assert_eq!(vertices.len() % 3, 0);
+            assert!(data.triangle_count() > 0);
+            for side in [-1.0, 1.0] {
+                let sole = vertices
+                    .iter()
+                    .filter(|v| v.position[2] == 0.0 && v.position[0] * side > 0.0)
                     .count();
                 assert!(sole >= 30, "{id}: {sole}");
-                assert!(data
-                    .chunks_exact(12)
-                    .any(|v| v[0] * side > 0.25 && (v[2] - 0.65).abs() < 0.001 && v[1] < 0.));
+                assert!(vertices.iter().any(|v| {
+                    v.position[0] * side > 0.25
+                        && (v.position[2] - 0.65).abs() < 0.001
+                        && v.position[1] < 0.0
+                }));
             }
-            assert!(data.chunks_exact(12).all(|v| v[2] >= 0.));
-            assert!(data
-                .chunks_exact(12)
-                .any(|v| (v[2] - LENS_HEIGHT).abs() < 0.006
-                    && (v[1] + LENS_FRONT).abs() < 0.005
-                    && v[7] == 1.));
-            assert!(data.len() <= 8192 * 36 && data.len() % 36 == 0);
-            assert!(data.iter().all(|f| f.is_finite()));
-            assert!(data.chunks_exact(12).any(|v| v[7] == 1.));
+            assert!(vertices.iter().all(|v| {
+                v.position[2] >= 0.0
+                    && v.position.iter().all(|x| x.is_finite())
+                    && v.normal.iter().all(|x| x.is_finite())
+                    && v.color.iter().all(|x| x.is_finite())
+                    && v.tail_weight.is_finite()
+                    && (0.99..=1.01).contains(
+                        &v.normal.iter().map(|x| x * x).sum::<f32>().sqrt()
+                    )
+            }));
+            assert!(vertices.iter().any(|v| {
+                (v.position[2] - LENS_HEIGHT).abs() < 0.006
+                    && (v.position[1] + LENS_FRONT).abs() < 0.005
+                    && v.emissive
+            }));
+            assert!(vertices.len() <= 8192 * 3);
+            assert!(vertices.iter().any(|v| v.emissive));
             assert!(shapes.insert(
-                data.chunks_exact(12)
-                    .map(|v| v[0].to_bits())
-                    .collect::<Vec<_>>()
+                vertices.iter().map(|v| v.position[0].to_bits()).collect::<Vec<_>>()
             ));
         }
+    }
+
+    #[test]
+    fn first_contract_defaults_to_the_owned_wolf_operator() {
+        let player = body(DEFAULT_PLAYER_MODEL);
+        assert_eq!(DEFAULT_PLAYER_MODEL, Species::Wolf);
+        assert_eq!(player.species(), Species::Wolf);
+        assert!(player.triangle_count() > 0);
     }
 }

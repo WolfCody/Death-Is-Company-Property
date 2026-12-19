@@ -40,14 +40,15 @@ jobs:
         run: cargo install cargo-apk --locked
       - name: Enforce Rust-only Android application sources
         run: |
-          if find . -type f | grep -E '\\.(java|kt|gradle)$|(^|/)gradlew$' >/dev/null; then
-            echo 'Java/Kotlin/Gradle application sources are forbidden in this project.' >&2
+          forbidden="$(find . -type f \( -name '*.java' -o -name '*.kt' -o -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradlew' \) -print -quit)"
+          if [ -n "$forbidden" ]; then
+            echo "Java/Kotlin/Gradle application source is forbidden: $forbidden" >&2
             exit 1
           fi
       - name: Build pure-Rust Android APK
-        run: cargo apk build --package company-android --target aarch64-linux-android --release
+        run: cargo apk build --package company-android --target aarch64-linux-android
       - uses: actions/upload-artifact@v4
         with:
-          name: death-is-company-property-arm64-prototype
+          name: death-is-company-property-arm64-debug
           path: target/**/apk/*.apk
           if-no-files-found: error

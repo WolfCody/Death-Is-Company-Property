@@ -50,3 +50,13 @@ height and muzzle socket. The station renderer still needs to consume
 the mesh and implement the original metal/optic material selectors and
 Dzek atlas sampling. No gameplay, Android entry point or other model is
 changed by this port.
+
+## First playable contract asset scope
+
+The first playable shift selects only:
+- Player appearance: `operator_models::DEFAULT_PLAYER_MODEL` (Wolf).
+- First-person weapon: WF516 “Dzek”, including its matching Black Wolf arms and atlas.
+
+The other six paid operator appearances remain available as optional meshes but are not spawned or loaded automatically. Makarov PM, Desert Eagle and F1 OBJ files remain preserved as owner-approved source assets; they are not part of the first contract loadout. Do not port or bundle additional Dungeon models into the active runtime until a concrete gameplay need exists.
+
+All model implementations used by the new project must target Wolf Engine types and renderer contracts; old Dungeon renderer buffers, campaign systems and UI bridges are not runtime dependencies.
