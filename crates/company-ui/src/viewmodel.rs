@@ -115,7 +115,47 @@ impl Foreground {
             });
             raster.clipped(verts, triangle.base_color.map(|v| v * 3.2 * light));
         }
+        // Localized visual flash at the original muzzle socket, never a
+        // full-screen flash. Render after the foreground to avoid hiding it.
+        let muzzle = transform(mesh.muzzle_socket);
+        if pose.bolt > 0.30 && muzzle[2] > NEAR {
+            let f = height as f32 * 0.84 / muzzle[2];
+            let x = width as f32 * 0.5 + muzzle[0] * f;
+            let y = height as f32 * 0.5 - muzzle[1] * f;
+            flash(
+                raster.pixels,
+                width,
+                height,
+                [x, y],
+                ((pose.bolt - 0.30) / 0.70).min(1.0),
+            );
+        }
         true
+    }
+}
+
+fn flash(pixels: &mut [[u8; 4]], width: usize, height: usize, [x, y]: [f32; 2], power: f32) {
+    let r = 3.0 + 9.0 * power;
+    let x0 = (x - r).floor().clamp(0.0, width as f32) as usize;
+    let y0 = (y - r).floor().clamp(0.0, height as f32) as usize;
+    let x1 = (x + r).ceil().clamp(0.0, width as f32) as usize;
+    let y1 = (y + r).ceil().clamp(0.0, height as f32) as usize;
+    for yy in y0..y1 {
+        for xx in x0..x1 {
+            let dx = (x - xx as f32 - 0.5).abs();
+            let dy = (y - yy as f32 - 0.5).abs();
+            let glow = (1.0 - dx.hypot(dy) / r).max(0.0);
+            let ray = (1.0 - (dx.max(dy) * 0.68 + dx.min(dy) * 3.0) / r).max(0.0);
+            let alpha = (glow * 0.42 + ray * 0.50) * power;
+            let hot = glow * glow;
+            for (c, t) in pixels[yy * width + xx][..3].iter_mut().zip([
+                255.0,
+                125.0 + 110.0 * hot,
+                50.0 + 175.0 * hot,
+            ]) {
+                *c = (f32::from(*c) + (t - f32::from(*c)) * alpha).clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 }
 

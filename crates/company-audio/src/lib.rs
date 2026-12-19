@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! GuNTest sound banks, decoded once in Rust. Kira mixes; Symphonia decodes.
+use kira::sound::{static_sound::StaticSoundData, PlaybackPosition::Samples};
+use std::{io::Cursor, sync::OnceLock};
+
+const RATE: usize = 48_000;
+const TAKES: usize = 4;
+const HANDLING: usize = 2 * TAKES * RATE;
+const HALF_SECOND: usize = RATE / 2;
+
+const BANK: &[u8] = include_bytes!("../../../assets/audio/wf516.ogg");
+const STEPS: [&[u8]; 6] = [
+    include_bytes!("../../../assets/audio/step_left_1.ogg"),
+    include_bytes!("../../../assets/audio/step_left_2.ogg"),
+    include_bytes!("../../../assets/audio/step_left_3.ogg"),
+    include_bytes!("../../../assets/audio/step_right_1.ogg"),
+    include_bytes!("../../../assets/audio/step_right_2.ogg"),
+    include_bytes!("../../../assets/audio/step_right_3.ogg"),
+];
+
+struct Bank {
+    rifle: StaticSoundData,
+    steps: [StaticSoundData; 6],
+}
+static SOUNDS: OnceLock<Result<Bank, String>> = OnceLock::new();
+
+fn sound(bytes: &'static [u8]) -> Result<StaticSoundData, String> {
+    StaticSoundData::from_cursor(Cursor::new(bytes)).map_err(|e| e.to_string())
+}
+fn load() -> Result<&'static Bank, String> {
+    SOUNDS
+        .get_or_init(|| {
+            let rifle = sound(BANK)?;
+            if rifle.sample_rate != RATE as u32 || rifle.num_frames() < HANDLING + 3 * HALF_SECOND {
+                return Err(String::from("WF516 bank has incorrect rate or length"));
+            }
+            let steps = STEPS
+                .into_iter()
+                .map(sound)
+                .collect::<Result<Vec<_>, _>>()?;
+            let steps = steps
+                .try_into()
+                .map_err(|_| String::from("wrong number of footsteps"))?;
+            Ok(Bank { rifle, steps })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Cheap handles referencing shared decoded buffers; no file or decode during a shot.
+pub struct DrillBank {
+    bank: &'static Bank,
+    random: u32,
+    previous: usize,
+    step: usize,
+}
+impl DrillBank {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            bank: load()?,
+            random: 0x516d_2e1a,
+            previous: 3,
+            step: 0,
+        })
+    }
+    pub fn fire(&mut self, indoors: bool) -> StaticSoundData {
+        // The donor's deterministic no-repeat take selection.
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 17;
+        self.random ^= self.random << 5;
+        self.previous = (self.previous + 1 + self.random as usize % (TAKES - 1)) % TAKES;
+        let start = (self.previous + usize::from(indoors) * TAKES) * RATE;
+        self.bank
+            .rifle
+            .slice(Samples(start)..Samples(start + RATE))
+            .volume(-0.65)
+    }
+    pub fn reload(&self, index: usize) -> Option<StaticSoundData> {
+        if index >= 3 {
+            return None;
+        }
+        let start = HANDLING + index * HALF_SECOND;
+        Some(
+            self.bank
+                .rifle
+                .slice(Samples(start)..Samples(start + HALF_SECOND))
+                .volume(-2.5),
+        )
+    }
+    pub fn footstep(&mut self) -> StaticSoundData {
+        let index = (self.step / 2 + self.step % 2 * 3) % 6;
+        self.step = (self.step + 1) % 6;
+        self.bank.steps[index].clone().volume(-10.0)
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod android {
+    use super::*;
+    use kira::{
+        effect::compressor::CompressorBuilder, track::MainTrackBuilder, AudioManager,
+        AudioManagerSettings, DefaultBackend,
+    };
+    use std::time::Duration;
+
+    pub struct Mixer {
+        manager: AudioManager<DefaultBackend>,
+        bank: DrillBank,
+    }
+    impl Mixer {
+        pub fn new() -> Result<Self, String> {
+            let bank = DrillBank::new()?;
+            let settings = AudioManagerSettings {
+                main_track_builder: MainTrackBuilder::new().with_effect(
+                    CompressorBuilder::new()
+                        .threshold(-4.0)
+                        .ratio(4.0)
+                        .attack_duration(Duration::from_millis(2))
+                        .release_duration(Duration::from_millis(85))
+                        .makeup_gain(0.0)
+                        .mix(1.0),
+                ),
+                ..AudioManagerSettings::default()
+            };
+            let manager =
+                AudioManager::<DefaultBackend>::new(settings).map_err(|e| e.to_string())?;
+            Ok(Self { manager, bank })
+        }
+        pub fn emit(&mut self, shot: bool, reload: u8, steps: u8) {
+            if shot {
+                let _ = self.manager.play(self.bank.fire(true));
+            }
+            for i in 0..3 {
+                if reload & (1 << i) != 0 {
+                    if let Some(clip) = self.bank.reload(i) {
+                        let _ = self.manager.play(clip);
+                    }
+                }
+            }
+            for _ in 0..steps.min(2) {
+                let _ = self.manager.play(self.bank.footstep());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn original_report_and_cues_decode_and_share_the_original_pcm() {
+        let mut a = DrillBank::new().unwrap();
+        let mut last = 0;
+        for _ in 0..20 {
+            let cue = a.fire(true);
+            let (s, e) = cue.slice.unwrap();
+            assert!(s >= 4 * RATE && e <= 8 * RATE && e - s == RATE);
+            assert_ne!(last, s);
+            last = s;
+            assert!(cue.frames[s..s + 480].iter().any(|f| f.left.abs() > 0.10));
+            assert!(cue.frames[s..e]
+                .iter()
+                .all(|f| f.left.abs() < 1.0 && f.right.abs() < 1.0));
+        }
+        for i in 0..3 {
+            assert_eq!(a.reload(i).unwrap().num_frames(), HALF_SECOND);
+        }
+        assert!(a.reload(3).is_none());
+    }
+    #[test]
+    fn footsteps_alternate_over_all_six_original_takes() {
+        let mut a = DrillBank::new().unwrap();
+        let first = a.footstep();
+        let mut takes = vec![first.clone()];
+        for _ in 0..5 {
+            let take = a.footstep();
+            assert!(take.num_frames() > 0);
+            assert!(!takes
+                .iter()
+                .any(|prev| std::sync::Arc::ptr_eq(&prev.frames, &take.frames)));
+            takes.push(take);
+        }
+        assert!(std::sync::Arc::ptr_eq(&first.frames, &a.footstep().frames));
+    }
+}

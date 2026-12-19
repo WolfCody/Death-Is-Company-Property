@@ -65,6 +65,26 @@ pub struct DrillInput {
     pub reload: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DrillAudio {
+    pub shot: bool,
+    /// Release = 1, insert = 2, bolt = 4.
+    pub reload: u8,
+    pub footsteps: u8,
+}
+impl DrillAudio {
+    pub fn is_empty(self) -> bool {
+        !self.shot && self.reload == 0 && self.footsteps == 0
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrillTrace {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub age: f32,
+    pub impact: bool,
+    pub struck_target: bool,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct DrillView {
     pub x: f32,
@@ -91,6 +111,10 @@ pub struct Drill {
     lean: f32,
     reload_remaining: f32,
     visual_bolt_left: f32,
+    audio: DrillAudio,
+    gait_distance: f32,
+    traces: [Option<DrillTrace>; 4],
+    next_trace: usize,
 }
 
 impl Default for Drill {
@@ -124,17 +148,32 @@ impl Default for Drill {
             lean: 0.0,
             reload_remaining: 0.0,
             visual_bolt_left: 0.0,
+            audio: DrillAudio::default(),
+            gait_distance: 0.0,
+            traces: [None; 4],
+            next_trace: 0,
         }
     }
 }
 
 impl Drill {
     pub fn step(&mut self, input: DrillInput, dt: f32) {
-        if !dt.is_finite() || dt <= 0.0 || self.health() == 0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         let dt = dt.min(0.05);
         self.visual_bolt_left = (self.visual_bolt_left - dt).max(0.0);
+        for trace in &mut self.traces {
+            if let Some(t) = trace {
+                t.age += dt;
+                if t.age >= 0.18 {
+                    *trace = None;
+                }
+            }
+        }
+        if self.health() == 0 {
+            return;
+        }
         let (view_x, view_y) = (finite(input.look_x), finite(input.look_y));
         self.yaw = (self.yaw + view_x.clamp(-1.0, 1.0)).rem_euclid(core::f32::consts::TAU);
         self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.38, 1.38);
@@ -142,13 +181,30 @@ impl Drill {
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let delta =
             dir * (dt * 3.1 * self.player.injuries.movement_scale() / dir.length().max(1.0));
-        self.player.position = slide(&self.arena, self.player.position, delta);
+        let old_position = self.player.position;
+        self.player.position = slide(&self.arena, old_position, delta);
+        // Use actual metres travelled, not stick motion against a wall.
+        self.gait_distance += (self.player.position - old_position).length();
+        if self.gait_distance >= 1.06 {
+            self.gait_distance -= 1.06;
+            self.audio.footsteps = self.audio.footsteps.saturating_add(1);
+        }
         let take = axis(input.lean) * LEAN_MAX;
         self.lean += (take - self.lean).clamp(-2.8 * dt, 2.8 * dt);
 
         self.player.tick(dt);
-        self.reload_remaining = (self.reload_remaining - dt).max(0.0);
+        let old = self.reload_remaining;
+        self.reload_remaining = (old - dt).max(0.0);
         let weapon = &mut self.player.weapon;
+        if old > 0.0 {
+            let insert_at = weapon.spec.reload_seconds * (1.0 - 0.52);
+            if old > insert_at && self.reload_remaining <= insert_at {
+                self.audio.reload |= 2;
+            }
+            if self.reload_remaining == 0.0 {
+                self.audio.reload |= 4;
+            }
+        }
         if input.reload
             && self.reload_remaining == 0.0
             && weapon.loaded < weapon.spec.magazine
@@ -156,9 +212,11 @@ impl Drill {
         {
             weapon.start_reload();
             self.reload_remaining = weapon.spec.reload_seconds;
+            self.audio.reload |= 1;
         }
         if input.fire && weapon.fire() == FireResult::Fired {
             self.visual_bolt_left = 0.050;
+            self.audio.shot = true;
             self.fire();
         }
         let eye = self.eye().0;
@@ -215,6 +273,14 @@ impl Drill {
         }
     }
 
+    pub fn traces(&self) -> impl Iterator<Item = DrillTrace> + '_ {
+        self.traces.iter().flatten().copied()
+    }
+
+    pub fn take_audio(&mut self) -> DrillAudio {
+        std::mem::take(&mut self.audio)
+    }
+
     pub fn bolt_progress(&self) -> f32 {
         self.visual_bolt_left / 0.050
     }
@@ -243,8 +309,9 @@ impl Drill {
     fn fire(&mut self) {
         let view = self.view();
         let eye = Vec2::new(view.x, view.y);
-        let (_, forward) = basis(view.yaw);
-        let limit = raycast::cast(&self.arena, eye, forward, 40.0).map_or(40.0, |hit| hit.distance);
+        let (right, forward) = basis(view.yaw);
+        let wall = raycast::cast(&self.arena, eye, forward, 40.0);
+        let limit = wall.as_ref().map_or(40.0, |hit| hit.distance);
         let pitch = view.pitch.tan();
         let mut nearest = None;
         let mut best = limit;
@@ -273,6 +340,38 @@ impl Drill {
                 nearest = Some(i);
             }
         }
+        // View-only packet. The existing hit result stays unchanged; floor
+        // and ceiling simply prevent a cosmetic trail continuing out of view.
+        let ceiling_or_floor = if pitch > 0.0001 {
+            (CEILING - view.z) / pitch
+        } else if pitch < -0.0001 {
+            -view.z / pitch
+        } else {
+            f32::INFINITY
+        };
+        let d = best.min(ceiling_or_floor).max(0.0);
+        let end = eye + forward * d;
+        // Camera-space muzzle of the authored WF516 hip pose, pulled back
+        // toward the eye when cover is closer than the foreground model.
+        let (sin_pitch, cos_pitch) = view.pitch.sin_cos();
+        let depth = (d * 0.82 / cos_pitch.max(0.01)).min(3.0);
+        let factor = depth / 3.0;
+        let (sin_lean, cos_lean) = (view.roll * 0.45).sin_cos();
+        let side = (0.298 * cos_lean + 0.357 * sin_lean) * factor;
+        let up = (0.298 * sin_lean - 0.357 * cos_lean) * factor;
+        let start = eye + forward * (depth * cos_pitch - up * sin_pitch) + right * side;
+        self.traces[self.next_trace] = Some(DrillTrace {
+            from: [
+                start.x,
+                start.y,
+                view.z + depth * sin_pitch + up * cos_pitch,
+            ],
+            to: [end.x, end.y, (view.z + pitch * d).clamp(0.0, CEILING)],
+            age: 0.0,
+            impact: nearest.is_some() || wall.is_some() || ceiling_or_floor <= 40.0,
+            struck_target: nearest.is_some() && best <= ceiling_or_floor,
+        });
+        self.next_trace = (self.next_trace + 1) % self.traces.len();
         if let Some(i) = nearest {
             let target = &mut self.targets[i].actor;
             let damage = self.player.weapon.spec.damage;
@@ -471,5 +570,88 @@ mod tests {
         let v = drill.view();
         assert_eq!((v.x, v.y), (SPAWN.x, SPAWN.y));
         assert!(v.pitch.is_finite() && v.yaw.is_finite());
+    }
+
+    #[test]
+    fn audio_is_once_per_confirmed_action_and_cannot_walk_against_a_wall() {
+        let mut drill = Drill::default();
+        let dt = 1.0 / 60.0;
+        drill.step(
+            DrillInput {
+                reload: true,
+                ..Default::default()
+            },
+            dt,
+        );
+        assert!(drill.take_audio().is_empty()); // Full magazine.
+        drill.step(
+            DrillInput {
+                fire: true,
+                ..Default::default()
+            },
+            dt,
+        );
+        assert!(drill.take_audio().shot);
+        assert!(drill.take_audio().is_empty());
+        drill.step(
+            DrillInput {
+                reload: true,
+                ..Default::default()
+            },
+            dt,
+        );
+        assert_eq!(drill.take_audio().reload, 1);
+        let mut actual = Vec::new();
+        for _ in 0..180 {
+            drill.step(DrillInput::default(), dt);
+            let a = drill.take_audio();
+            if a.reload != 0 {
+                actual.push(a.reload);
+            }
+        }
+        assert_eq!(actual, [2, 4]);
+        for _ in 0..240 {
+            drill.step(
+                DrillInput {
+                    forward: -1.0,
+                    ..Default::default()
+                },
+                dt,
+            );
+            drill.take_audio();
+        }
+        let start = drill.view();
+        for _ in 0..120 {
+            drill.step(
+                DrillInput {
+                    forward: -1.0,
+                    ..Default::default()
+                },
+                dt,
+            );
+        }
+        let end = drill.view();
+        assert_eq!(start.y, end.y);
+        assert_eq!(drill.take_audio().footsteps, 0);
+    }
+
+    #[test]
+    fn trace_is_only_generated_on_fire_and_hits_wall_before_expiring() {
+        let mut drill = Drill::default();
+        assert!(drill.traces().next().is_none());
+        drill.step(
+            DrillInput {
+                fire: true,
+                ..Default::default()
+            },
+            1. / 60.,
+        );
+        let trace = drill.traces().next().unwrap();
+        assert!(trace.impact && !trace.struck_target);
+        assert!((trace.to[1] - 9.0).abs() < 0.02);
+        for _ in 0..15 {
+            drill.step(DrillInput::default(), 1. / 60.);
+        }
+        assert!(drill.traces().next().is_none());
     }
 }

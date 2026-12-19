@@ -27,3 +27,5 @@ The test has its own in-memory session and uses the original 27×26 Dungeon GuNT
 The HUD uses a Company-styled four-finger layout: left thumb moves, right thumb looks, separate index-finger controls hold a lean or shoot. Lean sweeps the camera against cover and returns to centre on release. Reload and exit are release-confirmed. Input is cleared on focus or surface loss, and portrait pauses the test. No Shattered interface assets are used.
 
 The foreground pass uses the original compiled WF516 mesh and the Dzek camouflage atlas with the real grip and reload constraints. The DZEK button opens a separate, paused orbit inspector of the original full rest-pose body; it does not replace or recolor arena opponents. No animated third-person rig is claimed for this rest-pose asset.
+
+Shot presentation reads an ephemeral hit-result packet emitted only when the prototype's existing hitscan accepts a shot. The amber tracer clips to walls and floors and is depth-tested against the scene. Terminal/inspector modes remain silent and release the Android audio stream. Original GuNTest-compatible WF516 and footstep audio is [documented separately](../assets/audio/PROVENANCE.md).

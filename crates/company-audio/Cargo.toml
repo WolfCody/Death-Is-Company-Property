@@ -1,0 +1,15 @@
+[package]
+name = "company-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kira = { version = "=0.12.6", default-features = false, features = ["ogg", "vorbis"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+kira = { version = "=0.12.6", default-features = false, features = ["cpal"] }
+
+[lints]
+workspace = true
