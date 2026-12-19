@@ -32,12 +32,19 @@ jobs:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35'
+          packages: 'platforms;android-30;platforms;android-35'
           accept-android-sdk-licenses: true
           cmdline-tools-version: 12266719
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked
+      - name: Enforce Rust-only Android application sources
+        run: |
+          if find . -path './.git' -prune -o \\
+            \\( -name '*.java' -o -name '*.kt' -o -name '*.gradle' -o -name 'gradlew' \\) -print -quit | grep -q .; then
+            echo 'Java/Kotlin/Gradle application sources are forbidden in this project.' >&2
+            exit 1
+          fi
       - name: Build pure-Rust Android APK
         run: cargo apk build --package company-android --target aarch64-linux-android --release
       - uses: actions/upload-artifact@v4
