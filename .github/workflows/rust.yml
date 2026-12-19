@@ -46,9 +46,9 @@ jobs:
             exit 1
           fi
       - name: Build pure-Rust Android APK
-        run: cargo apk build --package company-android --target aarch64-linux-android --release
+        run: cargo apk build --package company-android --target aarch64-linux-android
       - uses: actions/upload-artifact@v4
         with:
-          name: death-is-company-property-arm64-prototype
+          name: death-is-company-property-arm64-debug
           path: target/**/apk/*.apk
           if-no-files-found: error
