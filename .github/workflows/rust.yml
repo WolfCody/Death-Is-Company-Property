@@ -32,9 +32,7 @@ jobs:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platforms;android-30
-            platforms;android-35
+          packages: 'platforms;android-35'
           accept-android-sdk-licenses: true
           cmdline-tools-version: 12266719
       - uses: Swatinem/rust-cache@v2
