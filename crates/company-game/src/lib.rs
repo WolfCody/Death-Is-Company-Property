@@ -1,4 +1,5 @@
 //! First contract loop: enter, scavenge, fight, extract, or accrue debt on death.
+pub mod drill;
 use wolf_engine::{Arena,BrainState,Cell,HostileBrain,Operator,Vec2,BodyPart};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ContractState {Briefing,Infiltrating,Extracted,Failed}

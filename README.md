@@ -27,7 +27,7 @@ cargo install cargo-apk
 cargo apk build --package company-android --target aarch64-linux-android --release
 ```
 
-**Milestone status:** Android opens the interactive preflight terminal, not a playable 3D shift. The station renderer, camera and combat controls are not connected yet.
+**Milestone status:** the salvage contract still has no playable 3D shift. Android now offers a separate 3D GuNTest prototype: **Open Contract → Suit Check → GuNTest / LAB**, then turn the phone sideways. The test does not write campaign state. Exit and re-enter for a fresh session.
 
 Preview the actual Rust UI on a host with `cargo run -q -p company-ui --example preview > company-terminal.ppm`.
 
