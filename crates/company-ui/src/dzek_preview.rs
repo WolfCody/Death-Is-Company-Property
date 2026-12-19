@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Full Black Wolf Dzek rest-pose inspection using the original DWB1 mesh and
-//! camouflage atlas. The packed body contains no animation/skin data.
+//! camouflage atlas. The Company avatar omits the separate cape parts.
+//! The packed body contains no animation/skin data.
 
 use std::io::Cursor;
 use std::sync::OnceLock;
@@ -12,6 +13,10 @@ const BODY: &[u8] = include_bytes!("../../../assets/models/black_Wolf_Dzek/body.
 const ATLAS: &[u8] = include_bytes!("../../../assets/models/black_Wolf_Dzek/texture_camo.png");
 const TRIANGLE_BYTES: usize = 30;
 const TRIANGLE_COUNT: usize = 7_318;
+// Source triangle IDs 7152..7318 form a detached cape sheet and five hem
+// pieces. Keep the original DWB1 asset/atlas intact; only omit them for
+// the Company character. No texture-color test (e.g. red eyes are kept).
+const CAPE_START: usize = 7_152;
 const ATLAS_SIDE: usize = 1536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +93,20 @@ struct Triangle {
 
 static DECODED_BODY: OnceLock<Result<Box<[Triangle]>, PreviewError>> = OnceLock::new();
 
-fn decode_mesh(body: &[u8]) -> Result<Box<[Triangle]>, PreviewError> {
+fn cape_record(packed: &[u8]) -> bool {
+    packed.chunks_exact(10).all(|v| {
+        let y = i16::from_le_bytes([v[2], v[3]]);
+        let z = i16::from_le_bytes([v[4], v[5]]);
+        let u = u16::from_le_bytes([v[6], v[7]]);
+        let v = u16::from_le_bytes([v[8], v[9]]);
+        (957..=2173).contains(&y)
+            && (2572..=11469).contains(&z)
+            && (14074..=26886).contains(&u)
+            && (59129..=59653).contains(&v)
+    })
+}
+
+fn decode_mesh(body: &[u8], keep_cape: bool) -> Result<Box<[Triangle]>, PreviewError> {
     let Some(header) = body.get(..8) else {
         return Err(PreviewError::InvalidBody);
     };
@@ -99,8 +117,20 @@ fn decode_mesh(body: &[u8]) -> Result<Box<[Triangle]>, PreviewError> {
     {
         return Err(PreviewError::InvalidBody);
     }
-    let tris = body[8..]
-        .chunks_exact(TRIANGLE_BYTES)
+    let packed_mesh = body[8..].chunks_exact(TRIANGLE_BYTES);
+    if packed_mesh
+        .clone()
+        .enumerate()
+        .any(|(i, packed)| cape_record(packed) != (i >= CAPE_START))
+    {
+        return Err(PreviewError::InvalidBody);
+    }
+    let tris = packed_mesh
+        .take(if keep_cape {
+            TRIANGLE_COUNT
+        } else {
+            CAPE_START
+        })
         .map(|packed| {
             let vertices = std::array::from_fn(|i| {
                 let v = &packed[i * 10..][..10];
@@ -143,7 +173,7 @@ pub struct DzekPreview {
 impl DzekPreview {
     pub fn new() -> Result<Self, PreviewError> {
         let mesh = DECODED_BODY
-            .get_or_init(|| decode_mesh(BODY))
+            .get_or_init(|| decode_mesh(BODY, false))
             .as_deref()
             .map_err(|e| *e)?;
         Ok(Self {
@@ -302,16 +332,85 @@ mod tests {
 
     #[test]
     fn matches_owner_body_header_bounds_and_count() {
-        let mesh = decode_mesh(BODY).unwrap();
+        let mesh = decode_mesh(BODY, true).unwrap();
         assert_eq!(mesh.len(), 7318);
         let mut points = mesh.iter().flat_map(|tri| tri.vertices.map(|v| v.position));
         assert!(points.clone().any(|p| p[2] < 0.02));
         assert!(points.clone().any(|p| p[2] > 1.80));
         assert!(points.any(|p| p[1] > 0.25));
         assert_eq!(
-            decode_mesh(&BODY[..BODY.len() - 1]).err(),
+            decode_mesh(&BODY[..BODY.len() - 1], false).err(),
             Some(PreviewError::InvalidBody)
         );
+    }
+
+    #[test]
+    fn shortens_only_the_detached_cape_and_keeps_original_tail_and_armor() {
+        use std::collections::HashSet;
+        let full = decode_mesh(BODY, true).unwrap();
+        let preview = DzekPreview::new().unwrap();
+        assert_eq!(preview.mesh.len(), 7_152);
+        assert_eq!(full.len() - preview.mesh.len(), 166);
+        let rest: HashSet<_> = full[..CAPE_START]
+            .iter()
+            .flat_map(|t| t.vertices.map(|v| v.position.map(f32::to_bits)))
+            .collect();
+        for t in &full[CAPE_START..] {
+            for v in t.vertices {
+                assert!(!rest.contains(&v.position.map(f32::to_bits)));
+            }
+        }
+        for (original, retained) in full.iter().zip(preview.mesh) {
+            assert_eq!(
+                original.vertices.map(|v| v.position),
+                retained.vertices.map(|v| v.position)
+            );
+            assert_eq!(
+                original.vertices.map(|v| v.uv),
+                retained.vertices.map(|v| v.uv)
+            );
+        }
+        let mut reordered = BODY.to_vec();
+        for i in 0..TRIANGLE_BYTES {
+            reordered.swap(8 + i, 8 + CAPE_START * TRIANGLE_BYTES + i);
+        }
+        assert_eq!(
+            decode_mesh(&reordered, false).err(),
+            Some(PreviewError::InvalidBody)
+        );
+    }
+
+    #[test]
+    fn rear_armor_is_visible_and_front_red_eyes_are_untouched() {
+        let mut preview = DzekPreview::new().unwrap();
+        static ORIGINAL_BODY: OnceLock<Box<[Triangle]>> = OnceLock::new();
+        let mut original = DzekPreview {
+            mesh: ORIGINAL_BODY.get_or_init(|| decode_mesh(BODY, true).unwrap()),
+            atlas: DzekAtlas::load().unwrap(),
+            depth: Vec::new(),
+        };
+        let (w, h) = (480, 216);
+        let mut a = vec![[0; 4]; w * h];
+        let mut b = a.clone();
+        let red = |[r, g, b, _]: Color| {
+            r > 80 && u16::from(r) > u16::from(g) * 2 && u16::from(r) > u16::from(b) * 2
+        };
+        preview.render(&mut a, w, h, 0.);
+        original.render(&mut b, w, h, 0.);
+        assert_eq!(a[..w * 56], b[..w * 56]);
+        assert!(a[..w * 56].iter().copied().any(red));
+        preview.render(&mut a, w, h, core::f32::consts::PI);
+        original.render(&mut b, w, h, core::f32::consts::PI);
+        let original_cape = b[w * 56..].iter().copied().filter(|p| red(*p)).count();
+        let restored_body = (w * 66..w * 128)
+            .filter(|&i| red(b[i]) && preview.depth[i] > 0. && !red(a[i]))
+            .count();
+        assert!(original_cape > 300, "original cape should be visible");
+        assert!(
+            restored_body > 200,
+            "rear armor should occlude the backdrop where the cape was"
+        );
+        assert!(!a[w * 56..].iter().copied().any(red));
     }
 
     #[test]

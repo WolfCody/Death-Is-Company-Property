@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Independent depth buffer for the original foreground WF516 and Dzek arms.
 use crate::dzek_preview::DzekAtlas;
+use wolf_engine::dzek_motion::{Offsets, Wf516Rig};
 use wolf_engine::wf516::{self, MeshTriangle};
 
 const NEAR: f32 = 0.12;
@@ -11,6 +12,7 @@ pub struct Pose {
     pub reload: f32,
     pub bolt: f32,
     pub roll: f32,
+    pub motion: Offsets,
 }
 
 #[derive(Default)]
@@ -68,26 +70,8 @@ impl Foreground {
         self.depth.resize(len, 0.0);
         self.depth.fill(0.0);
         let atlas = DzekAtlas::load().ok();
-        // Hip offsets and scale are from the original bodycam placement.
-        // The forward axis converges with the centre ray, not a screen sprite.
-        let position = [0.32, -0.384, 1.04 - 0.055 * pose.bolt.clamp(0.0, 1.0)];
-        let forward = unit([-position[0], -position[1], 30.0 - position[2]]);
-        let up = unit(add([0., 1., 0.], scale(forward, -forward[1])));
-        let side = cross(up, forward);
-        let (sr, cr) = (pose.roll * 0.55).sin_cos();
-        let transform = |v: Vec3| {
-            let p = add(
-                position,
-                scale(
-                    add(
-                        add(scale(forward, v[0]), scale(up, v[1])),
-                        scale(side, v[2]),
-                    ),
-                    0.78,
-                ),
-            );
-            [p[0] * cr + p[1] * sr, p[1] * cr - p[0] * sr, p[2]]
-        };
+        let rig = Wf516Rig::new(pose.motion, pose.roll);
+        let transform = |point| rig.point(point);
         let mut raster = Raster {
             pixels,
             depth: &mut self.depth,
@@ -276,9 +260,6 @@ impl Raster<'_> {
 
 fn edge(a: Vec3, b: Vec3, p: Vec3) -> f32 {
     (p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])
-}
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    std::array::from_fn(|i| a[i] + b[i])
 }
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] - b[i])
