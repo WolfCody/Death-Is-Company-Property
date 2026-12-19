@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Platform-independent presentation for the corporate terminal and suit HUD.
-use font8x8::{UnicodeFonts, BASIC_FONTS};
+mod lettering;
+mod radio;
+pub use radio::RadioPage;
 
 pub mod dzek_preview;
 pub mod hud;
@@ -26,6 +28,7 @@ pub enum Screen {
     #[default]
     Terminal,
     Briefing,
+    Radio(RadioPage),
     Settings,
     Suit,
     Drill,
@@ -185,6 +188,10 @@ impl Viewport {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Button {
+    Call,
+    Language,
+    First,
+    Second,
     Back,
     Next,
     Drill,
@@ -200,6 +207,7 @@ enum Button {
 pub struct Terminal {
     screen: Screen,
     drill_return: Screen,
+    radio_english: bool,
     settings: Settings,
     pressed: Option<(i32, Button)>,
 }
@@ -231,6 +239,8 @@ impl Terminal {
             Screen::Settings if in_rect(OPTION_BODYCAM) => Some(Button::Bodycam),
             Screen::Settings if in_rect(OPTION_FPS) => Some(Button::Fps),
             Screen::Terminal if in_rect(OPEN) => Some(Button::Next),
+            Screen::Radio(_) => radio::hit(x, y),
+            Screen::Briefing if in_rect(radio::CALL) => Some(Button::Call),
             Screen::Briefing if in_rect(NEXT) => Some(Button::Next),
             Screen::Briefing | Screen::Suit | Screen::Settings if in_rect(BACK) => {
                 Some(Button::Back)
@@ -258,6 +268,15 @@ impl Terminal {
         self.pressed = None;
         if self.hit(p) == Some(button) {
             match button {
+                Button::Call => self.screen = Screen::Radio(RadioPage::Incoming),
+                Button::Language => self.radio_english = !self.radio_english,
+                Button::First | Button::Second => {
+                    if let Screen::Radio(page) = self.screen {
+                        self.screen = page
+                            .choose(button == Button::First)
+                            .map_or(Screen::Briefing, Screen::Radio);
+                    }
+                }
                 Button::Back => {
                     self.back();
                 }
@@ -275,7 +294,9 @@ impl Terminal {
                     self.screen = match self.screen {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
-                        Screen::Suit | Screen::Drill | Screen::Settings => self.screen,
+                        Screen::Suit | Screen::Drill | Screen::Settings | Screen::Radio(_) => {
+                            self.screen
+                        }
                     };
                 }
             }
@@ -292,7 +313,7 @@ impl Terminal {
         self.cancel();
         self.screen = match self.screen {
             Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
-            Screen::Suit => Screen::Briefing,
+            Screen::Suit | Screen::Radio(_) => Screen::Briefing,
             Screen::Drill => self.drill_return,
         };
         changed
@@ -315,6 +336,12 @@ impl Terminal {
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
             Screen::Drill => return false,
+            Screen::Radio(page) => page.render(
+                &mut c,
+                self.radio_english,
+                data.soup_cost,
+                self.pressed.map(|(_, button)| button),
+            ),
             Screen::Terminal => {
                 c.text(16, 43, "SALVAGE DIVISION", 1, TEAL);
                 c.text(16, 64, "DEATH IS", 2, WHITE);
@@ -365,12 +392,17 @@ impl Terminal {
                 c.button(BACK, "< BACK", false, self.is_pressed(Button::Back));
             }
             Screen::Briefing => {
-                c.text(16, 44, "CONTRACT 001   /   SALVAGE", 1, TEAL);
-                c.text(16, 62, "DERELICT STATION", 2, WHITE);
-                c.text(16, 96, "01   RECOVER COMPANY CARGO", 1, WHITE);
-                c.text(16, 116, "02   REACH EXTRACTION", 1, WHITE);
-                c.text(16, 136, "03   LOST GEAR BECOMES DEBT", 1, AMBER);
-                c.text(16, 159, "NO FREE SOUP. NO FINAL DEATH.", 1, MUTED);
+                c.text(16, 40, "CONTRACT 001    /    PT-6 HALF PAY", 1, TEAL);
+                c.text(16, 56, "NOON STATION", 2, WHITE);
+                c.text(16, 82, "01   SALVAGE THE CANTEEN LOCK", 1, WHITE);
+                c.text(16, 97, "02   RETURN TO THE TUG", 1, WHITE);
+                c.text(16, 112, "03   LOST GEAR BECOMES DEBT", 1, AMBER);
+                c.button(
+                    radio::CALL,
+                    "РАДИО  /  INCOMING CALL   03:17   >",
+                    true,
+                    self.is_pressed(Button::Call),
+                );
                 c.button(BACK, "< BACK", false, self.is_pressed(Button::Back));
                 c.button(NEXT, "SUIT CHECK   >", true, self.is_pressed(Button::Next));
             }
@@ -430,7 +462,7 @@ impl Canvas<'_> {
             if left + advance > WIDTH {
                 break;
             }
-            let Some(glyph) = BASIC_FONTS.get(ch) else {
+            let Some(glyph) = lettering::glyph(ch) else {
                 continue;
             };
             for (row, bits) in glyph.into_iter().enumerate() {
