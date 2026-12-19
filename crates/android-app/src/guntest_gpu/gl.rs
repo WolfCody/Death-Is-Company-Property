@@ -64,6 +64,7 @@ extern "C" {
     pub fn glUniform1f(location: i32, v: f32);
     pub fn glUniform2f(location: i32, x: f32, y: f32);
     pub fn glUniform3f(location: i32, x: f32, y: f32, z: f32);
+    pub fn glUniform4f(location: i32, x: f32, y: f32, z: f32, w: f32);
     pub fn glGenVertexArrays(n: i32, ids: *mut Id);
     pub fn glBindVertexArray(id: Id);
     pub fn glDeleteVertexArrays(n: i32, ids: *const Id);

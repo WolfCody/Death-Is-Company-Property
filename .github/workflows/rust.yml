@@ -98,6 +98,7 @@ jobs:
             timeout 12 adb logcat -b all -d > smoke/logcat.txt 2>&1 || true
             timeout 8 adb exec-out screencap -p > smoke/end.png 2>/dev/null || true
             timeout 8 adb shell dumpsys activity activities > smoke/activities.txt 2>&1 || true
+            timeout 8 adb shell dumpsys window policy > smoke/window-policy.txt 2>&1 || true
             cp /tmp/emulator.log smoke/emulator.log || true
             kill "$emulator_pid" 2>/dev/null || true
           }
@@ -107,14 +108,28 @@ jobs:
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           adb shell settings put global device_provisioned 1
           adb shell settings put secure user_setup_complete 1
-          adb shell wm dismiss-keyguard || true
-          adb shell input keyevent 82
+          # Prevent the disposable AVD's late boot-time keyguard from taking
+          # focus away from the app halfway through the touch sequence.
+          timeout 120 bash -c 'until adb shell pidof com.android.systemui | grep -q "[0-9]"; do sleep 2; done'
+          adb shell locksettings set-disabled --user 0 true
+          adb shell locksettings get-disabled --user 0 | tr -d '\r' | grep -Fx true
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 2147483647
+          adb shell input keyevent KEYCODE_WAKEUP
+          timeout 120 bash -c 'until adb shell dumpsys activity activities | grep "mKeyguardShowing=false" >/dev/null; do adb shell wm dismiss-keyguard; sleep 2; done'
           adb shell wm size 720x1600
           adb shell wm density 260
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
           app=com.wolfcody.deathiscompanyproperty
           file="$(find target -type f -path '*/apk/*.apk' -print -quit)"
           test -f "$file"
           adb install "$file"
+          # On a cold Pixel AVD the hardware overlay can arrive after
+          # boot_completed; let it settle before starting the activity.
+          sleep 12
+          adb shell dumpsys activity activities | grep "mKeyguardShowing=false"
           adb logcat -c
           adb shell am force-stop "$app"
           adb shell am start --user 0 -W -n "$app/android.app.NativeActivity"
