@@ -2,7 +2,7 @@
 //! Isolated live-fire lab. Only observations, never hidden player coordinates,
 //! survive a decision tick. Movement and fire still use the live collision grid.
 use crate::drill_navigation::find_navigation_path;
-use wolf_engine::{guntest_map, trauma::Condition, Vec2};
+use wolf_engine::{guntest_map, noon::Site, trauma::Condition, Vec2};
 
 /// Collision adapter for the donor's flat GuNTest level (no stairs).
 #[derive(Clone, Copy)]
@@ -170,6 +170,7 @@ pub struct Agent {
     pub plates: [f32; 2],
     pub health: u16,
     pub down: f32,
+    pub looted: bool,
     goal: Vec2,
     waypoint: Vec2,
     memory: Option<Vec2>,
@@ -198,6 +199,7 @@ impl Agent {
             plates: [19., 36.],
             health: 65,
             down: 0.,
+            looted: false,
             goal: pos,
             waypoint: pos,
             memory: None,
@@ -213,6 +215,9 @@ impl Agent {
             seed: 771 + i as u32 * 307,
             patrol: i * 3,
         }
+    }
+    pub fn magazine(&self) -> u16 {
+        u16::from(self.mag)
     }
     pub fn eye(&self) -> Vec2 {
         offset(self.pos, side(self.face), self.lean)
@@ -294,7 +299,7 @@ impl Agent {
 pub(super) struct Squad {
     pub team: [Agent; COUNT],
     pub patient: Condition,
-    pub(super) station: bool,
+    pub(super) station: Option<Site>,
     pub time: f32,
     pub cleared: bool,
     pub reports: u32,
@@ -309,7 +314,7 @@ impl Default for Squad {
         Self {
             team: std::array::from_fn(Agent::new),
             patient: Condition::default(),
-            station: false,
+            station: None,
             time: 0.,
             cleared: false,
             reports: 0,
@@ -322,6 +327,24 @@ impl Default for Squad {
     }
 }
 impl Squad {
+    pub(super) fn configure_station(&mut self, site: Site) {
+        self.station = Some(site);
+        for (i, a) in self.team.iter_mut().enumerate() {
+            a.pos = site.guards()[i];
+            a.goal = a.pos;
+            a.waypoint = a.pos;
+            a.mag = 30;
+            let (health, plates) = match i {
+                0 => (72, [19., 32.]),
+                1 => (48, [4., 12.]),
+                2 => (105, [32., 55.]),
+                _ => (65, [14., 24.]),
+            };
+            a.health = health;
+            a.plates = plates;
+        }
+    }
+
     pub(super) fn plate_hit(&mut self, id: u64, amount: u16, head: bool, z: f32) -> u16 {
         self.team
             .get_mut(id.wrapping_sub(FIRST) as usize)
@@ -351,25 +374,21 @@ impl Squad {
         sprint: bool,
         sound: Option<NoiseStimulus>,
     ) {
-        let grid = if self.station {
-            GridCollision::new(
-                guntest_map::WIDTH,
-                guntest_map::HEIGHT,
-                wolf_engine::noon::collision_grid(),
-            )
-            .unwrap()
+        let grid = if let Some(site) = self.station {
+            GridCollision::new(guntest_map::WIDTH, guntest_map::HEIGHT, site.grid()).unwrap()
         } else {
             GridCollision::arena()
         };
-        if (!self.cleared || self.station) && self.patient.vitality() > 0 {
+        if (!self.cleared || self.station.is_some()) && self.patient.vitality() > 0 {
             self.time += dt;
         }
+        let hard = self.station.is_some();
         let peers = self.team;
         let target = offset(hero, self.aim_offset, 1.);
         let radio = self
             .contact
             .filter(|&(_, t)| self.time - t < 1.35 && self.time - t > 0.37);
-        if !self.cleared || self.station {
+        if !self.cleared || self.station.is_some() {
             self.patient.step(dt, sprint && speed > 1.);
         }
         let noise = sound.filter(|n| n.intensity > 0.85 || self.time >= self.last_noise);
@@ -392,7 +411,7 @@ impl Squad {
                 if a.reload > 0. {
                     a.reload = (a.reload - dt).max(0.);
                     if a.reload == 0. {
-                        a.mag = 12;
+                        a.mag = if hard { 30 } else { 12 };
                     }
                 }
                 a.seen = (a.seen - dt).max(0.);
@@ -401,12 +420,12 @@ impl Squad {
                 }
                 let delta = diff(target, a.eye());
                 let dist = delta.length();
-                let sees = dist < 19.
-                    && (dist < 2.1 || dot(unit(delta), a.face) > 0.32)
+                let sees = dist < (if hard { 24. } else { 19. })
+                    && (dist < 2.1 || dot(unit(delta), a.face) > (if hard { 0.15 } else { 0.32 }))
                     && clear(grid, a.eye(), target);
                 if sees {
                     a.memory = Some(target);
-                    a.seen = 5.4;
+                    a.seen = if hard { 9. } else { 5.4 };
                     if a.radio <= 0.
                         && a.track > 0.24
                         && self.contact.is_none_or(|(_, t)| self.time - t > 1.35)
@@ -430,7 +449,11 @@ impl Squad {
                 a.think -= dt;
                 if a.think <= 0. {
                     a.choose(i, grid, &peers, sees);
-                    a.think = 0.55 + a.dice() * 0.33;
+                    a.think = if hard {
+                        0.23 + a.dice() * 0.20
+                    } else {
+                        0.55 + a.dice() * 0.33
+                    };
                     a.route = 0.;
                 }
                 let goal = a.memory.unwrap_or(a.goal);
@@ -440,7 +463,11 @@ impl Squad {
                 }
                 let angle = a.face.y.atan2(a.face.x);
                 let change = bearing.y.atan2(bearing.x) - angle;
-                let angle = angle + change.sin().atan2(change.cos()).clamp(-dt * 4.7, dt * 4.7);
+                let angle = angle
+                    + change.sin().atan2(change.cos()).clamp(
+                        -dt * if hard { 7.5 } else { 4.7 },
+                        dt * if hard { 7.5 } else { 4.7 },
+                    );
                 a.face = Vec2::new(angle.cos(), angle.sin());
                 let wanted = if a.memory.is_some()
                     && !a.interrupted()
@@ -473,7 +500,9 @@ impl Squad {
                     }
                     let dir = unit(diff(a.waypoint, a.pos));
                     let step = dt
-                        * if a.memory.is_none() {
+                        * if hard && a.memory.is_some() && !sees {
+                            [2.6, 3.2, 1.9, 2.9][i]
+                        } else if a.memory.is_none() {
                             0.81
                         } else if sees {
                             1.36
@@ -517,16 +546,36 @@ impl Squad {
                     && clear(grid, eye, target)
                 {
                     a.track += dt;
-                    if a.cooldown <= 0. && a.track > 0.36 + 0.018 * dist {
+                    if a.cooldown <= 0.
+                        && a.track
+                            > (if hard {
+                                0.16 + 0.012 * dist
+                            } else {
+                                0.36 + 0.018 * dist
+                            })
+                    {
                         if a.burst == 0 {
-                            a.burst = if dist > 10. { 2 } else { 3 };
+                            a.burst = if hard {
+                                a.mag
+                            } else if dist > 10. {
+                                2
+                            } else {
+                                3
+                            };
                         }
                         a.flash = 0.084;
                         self.reports = self.reports.wrapping_add(1);
                         self.shooter = i;
                         self.fire_origin = eye;
                         let moving = diff(old, a.pos).length() / dt.max(0.001);
-                        let cone = 0.31 + 0.038 * dist + speed * 0.065 + moving * 0.085;
+                        let cone = if hard {
+                            [0.24, 0.34, 0.29, 0.19][i]
+                                + 0.027 * dist
+                                + speed * 0.062
+                                + moving * 0.08
+                        } else {
+                            0.31 + 0.038 * dist + speed * 0.065 + moving * 0.085
+                        };
                         let x = (a.dice() * 2. - 1.) * cone;
                         let z = 1.06 + (a.dice() * 2. - 1.) * (0.6 + cone * 0.54);
                         if x.abs() < 0.33
@@ -550,12 +599,16 @@ impl Squad {
                         a.burst -= 1;
                         a.mag -= 1;
                         a.cooldown = if a.burst > 0 {
-                            0.119
+                            if hard {
+                                0.105
+                            } else {
+                                0.119
+                            }
                         } else {
                             0.72 + a.dice() * 0.52
                         };
                         if a.mag == 0 {
-                            a.reload = 2.45;
+                            a.reload = if hard { 2.1 } else { 2.45 };
                             a.burst = 0;
                             a.think = 0.;
                         }
@@ -567,7 +620,7 @@ impl Squad {
             }
         }
         self.cleared = standing == 0 && self.patient.vitality() > 0;
-        if self.cleared && !self.station {
+        if self.cleared && self.station.is_none() {
             self.patient.cancel();
         }
     }
@@ -577,6 +630,42 @@ impl Squad {
 mod tests {
     use super::*;
 
+    #[test]
+    fn expedition_guard_sustains_full_magazine_with_cover() {
+        let mut s = Squad::default();
+        s.configure_station(Site::Noon);
+        for a in &mut s.team[1..] {
+            a.health = 0;
+        }
+        let hero = Vec2::new(13.5, 3.5);
+        let a = &mut s.team[0];
+        a.pos = Vec2::new(13.5, 6.5);
+        a.goal = a.pos;
+        a.waypoint = a.pos;
+        a.face = Vec2::new(0., -1.);
+        a.think = 100.;
+        for _ in 0..1200 {
+            s.patient = Condition::default();
+            s.tick(1. / 120., hero, 0., false, None);
+            if s.team[0].reload > 0. {
+                break;
+            }
+        }
+        assert_eq!(s.reports, 30);
+        assert_eq!(s.team[0].magazine(), 0);
+        assert!(s.team[0].reload > 0.);
+        let a = &mut s.team[0];
+        a.pos = Vec2::new(11.5, 3.5);
+        a.goal = a.pos;
+        a.waypoint = a.pos;
+        a.think = 100.;
+        for _ in 0..500 {
+            s.patient = Condition::default();
+            s.tick(1. / 120., Vec2::new(9.5, 3.5), 0., false, None);
+        }
+        assert_eq!(s.reports, 30, "bulkhead blocks shooting");
+        assert_eq!(s.team[0].magazine(), 30);
+    }
     #[test]
     fn walls_dampen_steps_but_not_a_nearby_report() {
         let mut solid = [false; 64];

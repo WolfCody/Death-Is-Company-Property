@@ -74,6 +74,12 @@ pub struct DrillTrace {
     pub impact: bool,
     pub struck_target: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smoke {
+    pub center: [f32; 3],
+    pub age: f32,
+    pub dust: bool,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct DrillView {
     pub x: f32,
@@ -111,6 +117,8 @@ pub struct Drill {
     mass: Body,
     held_weapon: DzekMotion,
     next_trace: usize,
+    smoke: [Option<Smoke>; 32],
+    next_smoke: usize,
 }
 
 impl Default for Drill {
@@ -154,6 +162,8 @@ impl Default for Drill {
                 m
             },
             next_trace: 0,
+            smoke: [None; 32],
+            next_smoke: 0,
         }
     }
 }
@@ -171,6 +181,14 @@ impl Drill {
                 t.age += dt;
                 if t.age >= 0.18 {
                     *trace = None;
+                }
+            }
+        }
+        for s in &mut self.smoke {
+            if let Some(p) = s {
+                p.age += dt;
+                if p.age >= 0.72 {
+                    *s = None;
                 }
             }
         }
@@ -290,6 +308,18 @@ impl Drill {
             // Resolve the hit on the pre-kick ray. The trail originates at
             // the visible post-kick socket in this frame.
             self.fire(view);
+            if self.site().is_some() {
+                if let Some(t) =
+                    self.traces[(self.next_trace + self.traces.len() - 1) % self.traces.len()]
+                {
+                    self.puff(t.from, false);
+                    if t.impact && !t.struck_target {
+                        let center =
+                            std::array::from_fn(|i| t.to[i] + (t.from[i] - t.to[i]) * 0.004);
+                        self.puff(center, true);
+                    }
+                }
+            }
             Some(NoiseStimulus {
                 position: self.player.position,
                 intensity: self.weapon.report_loudness(),
@@ -325,6 +355,19 @@ impl Drill {
             }
         }
         if reports != self.squad.reports {
+            if self.site().is_some() {
+                let shots = self.squad.team;
+                for a in shots.iter().filter(|a| (a.flash - 0.084).abs() < 0.00001) {
+                    let eye = a.eye();
+                    let end = eye + a.face * 0.8;
+                    let p = if self.arena.line_clear(eye, end) {
+                        end
+                    } else {
+                        eye
+                    };
+                    self.puff([p.x, p.y, 1.17], false);
+                }
+            }
             let offset = self.squad.fire_origin - self.player.position;
             let distance = offset.length();
             self.audio.hostile = Some(HostileReport {
@@ -393,6 +436,7 @@ impl Drill {
         self.lean = 0.0;
         self.visual_bolt_left = 0.0;
         self.traces.fill(None);
+        self.smoke.fill(None);
         self.audio = DrillAudio::default();
     }
 
@@ -484,6 +528,17 @@ impl Drill {
         (self.weapon_frame.overheated, self.weapon_frame.jammed)
     }
 
+    fn puff(&mut self, center: [f32; 3], dust: bool) {
+        self.smoke[self.next_smoke] = Some(Smoke {
+            center,
+            age: 0.,
+            dust,
+        });
+        self.next_smoke = (self.next_smoke + 1) % self.smoke.len();
+    }
+    pub fn smoke(&self) -> impl Iterator<Item = Smoke> + '_ {
+        self.smoke.iter().flatten().copied()
+    }
     pub fn traces(&self) -> impl Iterator<Item = DrillTrace> + '_ {
         self.traces.iter().flatten().copied()
     }
@@ -562,7 +617,7 @@ impl Drill {
         let end = eye + forward * d;
         // Use the same transform as the rendered model. If the muzzle
         // would protrude through cover, pull the cosmetic trail inside it.
-        let socket = if self.shift.is_some() {
+        let socket = if self.pistol() {
             wolf_engine::wf516::pm::MUZZLE
         } else {
             wolf_engine::wf516::field_mesh()
@@ -591,7 +646,7 @@ impl Drill {
         });
         self.next_trace = (self.next_trace + 1) % self.traces.len();
         if let Some(i) = nearest.filter(|_| best <= ceiling_or_floor) {
-            let damage = if self.shift.is_some() { 14 } else { 18 };
+            let damage = if self.pistol() { 14 } else { 18 };
             self.squad.hit(i, damage, view.z + pitch * best);
         }
     }

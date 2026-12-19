@@ -328,6 +328,9 @@ impl WeaponState {
     }
 
     /// Begin a reload. Ammo is transferred only after the full reload timer.
+    pub fn add_reserve(&mut self, rounds: u16) {
+        self.reserve = self.reserve.saturating_add(rounds);
+    }
     pub fn start_reload(&mut self) -> Result<(), WeaponError> {
         if self.reload_remaining.is_some() || self.jam_clear_remaining.is_some() {
             return Err(WeaponError::AlreadyReloading);

@@ -39,6 +39,168 @@ const WALLS: &[[usize; 4]] = &[
     [2, 22, 5, 23],
     [22, 23, 25, 24],
 ];
+// Different salvage sites have different sight lines, cover, and utility networks.
+const CARGO: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [10, 1, 11, 5],
+    [16, 1, 17, 5],
+    [2, 4, 7, 6],
+    [20, 4, 25, 6],
+    [3, 9, 7, 11],
+    [9, 9, 12, 11],
+    [15, 9, 18, 11],
+    [20, 9, 24, 11],
+    [2, 14, 5, 16],
+    [8, 14, 11, 16],
+    [16, 14, 19, 16],
+    [22, 14, 25, 16],
+    [3, 19, 7, 21],
+    [9, 19, 12, 21],
+    [15, 19, 18, 21],
+    [20, 19, 24, 21],
+    [11, 23, 16, 25],
+];
+const REPAIR: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [10, 1, 11, 6],
+    [16, 1, 17, 6],
+    [1, 6, 9, 7],
+    [18, 6, 26, 7],
+    [5, 7, 6, 12],
+    [21, 7, 22, 12],
+    [10, 8, 17, 9],
+    [1, 13, 9, 14],
+    [12, 12, 13, 16],
+    [16, 12, 17, 16],
+    [18, 13, 26, 14],
+    [5, 16, 6, 20],
+    [21, 16, 22, 20],
+    [10, 18, 17, 19],
+    [1, 21, 7, 22],
+    [19, 21, 26, 22],
+    [12, 23, 15, 25],
+];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Site {
+    #[default]
+    Noon,
+    Cargo,
+    Repair,
+}
+impl Site {
+    pub const ALL: [Self; 3] = [Self::Noon, Self::Cargo, Self::Repair];
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Noon => 0,
+            Self::Cargo => 1,
+            Self::Repair => 2,
+        }
+    }
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % 3]
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Noon => "NOON",
+            Self::Cargo => "HOLD 06",
+            Self::Repair => "DRYDOCK",
+        }
+    }
+    fn walls(self) -> &'static [[usize; 4]] {
+        match self {
+            Self::Noon => WALLS,
+            Self::Cargo => CARGO,
+            Self::Repair => REPAIR,
+        }
+    }
+    pub const fn loot(self) -> [Vec2; 5] {
+        match self {
+            Self::Noon => LOOT,
+            Self::Cargo => [
+                Vec2::new(13.5, 6.5),
+                Vec2::new(19.5, 7.5),
+                Vec2::new(14.5, 13.5),
+                Vec2::new(5.5, 17.5),
+                Vec2::new(23.5, 23.5),
+            ],
+            Self::Repair => [
+                Vec2::new(13.5, 6.5),
+                Vec2::new(23.5, 5.5),
+                Vec2::new(14.5, 15.5),
+                Vec2::new(7.5, 18.5),
+                Vec2::new(23.5, 23.5),
+            ],
+        }
+    }
+    pub const fn guards(self) -> [Vec2; 4] {
+        match self {
+            Self::Noon => [
+                Vec2::new(12.5, 12.5),
+                Vec2::new(6.5, 14.5),
+                Vec2::new(20.5, 15.5),
+                Vec2::new(14.5, 22.5),
+            ],
+            Self::Cargo => [
+                Vec2::new(13.5, 12.5),
+                Vec2::new(6.5, 13.5),
+                Vec2::new(20.5, 17.5),
+                Vec2::new(14.5, 22.5),
+            ],
+            Self::Repair => [
+                Vec2::new(14.5, 11.5),
+                Vec2::new(6.5, 15.5),
+                Vec2::new(20.5, 15.5),
+                Vec2::new(15.5, 22.5),
+            ],
+        }
+    }
+    fn palette(self) -> (C, C, C) {
+        match self {
+            Self::Noon => (GREY, TRIM, LIGHT),
+            Self::Cargo => (
+                [0.26, 0.22, 0.18, 0.635],
+                [0.72, 0.54, 0.15, 0.635],
+                [1., 0.74, 0.39, 0.641],
+            ),
+            Self::Repair => (
+                [0.15, 0.26, 0.29, 0.635],
+                [0.18, 0.56, 0.63, 0.635],
+                [0.42, 0.76, 1., 0.641],
+            ),
+        }
+    }
+    pub fn grid(self) -> &'static [bool] {
+        static GRIDS: [OnceLock<Vec<bool>>; 3] = [const { OnceLock::new() }; 3];
+        GRIDS[self.index()].get_or_init(|| {
+            let mut v = vec![false; WIDTH * HEIGHT];
+            for &[x, y, r, b] in self.walls() {
+                for row in y..b {
+                    v[row * WIDTH + x..row * WIDTH + r].fill(true);
+                }
+            }
+            v
+        })
+    }
+    pub fn faces(self) -> &'static [Face] {
+        static FACES: [OnceLock<Vec<Face>>; 3] = [const { OnceLock::new() }; 3];
+        FACES[self.index()].get_or_init(|| make_faces(self))
+    }
+    pub fn loot_faces(self, missing: u8) -> impl Iterator<Item = &'static Face> {
+        static MODELS: [OnceLock<[Vec<Face>; 5]>; 3] = [const { OnceLock::new() }; 3];
+        MODELS[self.index()]
+            .get_or_init(|| std::array::from_fn(|i| make_loot(i, self.loot()[i])))
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| missing & (1 << i) == 0)
+            .flat_map(|(_, faces)| faces)
+    }
+}
 pub const LOOT: [Vec2; 5] = [
     Vec2::new(13.5, 6.5),
     Vec2::new(22.5, 5.5),
@@ -47,16 +209,7 @@ pub const LOOT: [Vec2; 5] = [
     Vec2::new(23.5, 22.5),
 ];
 pub fn collision_grid() -> &'static [bool] {
-    static GRID: OnceLock<Vec<bool>> = OnceLock::new();
-    GRID.get_or_init(|| {
-        let mut v = vec![false; WIDTH * HEIGHT];
-        for &[x, y, r, b] in WALLS {
-            for row in y..b {
-                v[row * WIDTH + x..row * WIDTH + r].fill(true);
-            }
-        }
-        v
-    })
+    Site::Noon.grid()
 }
 type V = [f32; 3];
 type C = [f32; 4];
@@ -79,66 +232,78 @@ fn box_faces(out: &mut Vec<Face>, [x, y, z]: V, [a, b, c]: V, color: C) {
     }
 }
 pub fn faces() -> &'static [Face] {
-    static FACES: OnceLock<Vec<Face>> = OnceLock::new();
-    FACES.get_or_init(|| {
-        let mut f = Vec::new();
-        // Continuous deck and overhead enclosure. Bulkhead blocks use the
-        // same rectangles as navigation; all detailing is recessed overhead.
-        box_faces(&mut f, [0., 0., -0.2], [27., 26., 0.], FLOOR);
-        box_faces(&mut f, [0., 0., 3.45], [27., 26., 3.65], DARK);
-        for &[x, y, r, b] in WALLS {
-            let (x, y, r, b) = (x as f32, y as f32, r as f32, b as f32);
-            box_faces(&mut f, [x, y, 0.], [r, b, 3.45], GREY);
+    Site::Noon.faces()
+}
+fn make_faces(site: Site) -> Vec<Face> {
+    let (metal, trim, lamp) = site.palette();
+    let mut f = Vec::new();
+    // Continuous deck and overhead enclosure. Bulkhead blocks use the
+    // same rectangles as navigation; all detailing is recessed overhead.
+    box_faces(&mut f, [0., 0., -0.2], [27., 26., 0.], FLOOR);
+    box_faces(&mut f, [0., 0., 3.45], [27., 26., 3.65], DARK);
+    for &[x, y, r, b] in site.walls() {
+        let (x, y, r, b) = (x as f32, y as f32, r as f32, b as f32);
+        box_faces(&mut f, [x, y, 0.], [r, b, 3.45], metal);
+        box_faces(
+            &mut f,
+            [x - 0.008, y - 0.008, 0.18],
+            [r + 0.008, b + 0.008, 0.32],
+            DARK,
+        );
+        box_faces(
+            &mut f,
+            [x - 0.008, y - 0.008, 2.62],
+            [r + 0.008, b + 0.008, 2.78],
+            trim,
+        );
+    }
+    // Repeating exposed beams, utility conduits and emergency luminaires.
+    for y in [2., 6., 10., 14., 18., 22.] {
+        box_faces(&mut f, [1., y, 3.20], [26., y + 0.23, 3.45], DARK);
+        for x in [3., 9., 13., 18., 24.] {
+            let color = if y == 18. || x == 24. { RED } else { lamp };
             box_faces(
                 &mut f,
-                [x - 0.008, y - 0.008, 0.18],
-                [r + 0.008, b + 0.008, 0.32],
-                DARK,
-            );
-            box_faces(
-                &mut f,
-                [x - 0.008, y - 0.008, 2.62],
-                [r + 0.008, b + 0.008, 2.78],
-                TRIM,
+                [x, y + 0.02, 3.12],
+                [x + 0.65, y + 0.21, 3.20],
+                color,
             );
         }
-        // Repeating exposed beams, utility conduits and emergency luminaires.
-        for y in [2., 6., 10., 14., 18., 22.] {
-            box_faces(&mut f, [1., y, 3.20], [26., y + 0.23, 3.45], DARK);
-            for x in [3., 9., 13., 18., 24.] {
-                let color = if y == 18. || x == 24. { RED } else { LIGHT };
-                box_faces(
-                    &mut f,
-                    [x, y + 0.02, 3.12],
-                    [x + 0.65, y + 0.21, 3.20],
-                    color,
-                );
+    }
+    for x in [11.15, 15.75] {
+        box_faces(&mut f, [x, 1., 0.002], [x + 0.10, 7., 0.008], TRIM);
+    }
+    // Dock threshold with cyan status strips.
+    box_faces(&mut f, [12., 1.02, 0.002], [15., 1.22, 0.01], LIGHT);
+    box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
+    match site {
+        Site::Noon => {}
+        Site::Cargo => {
+            // Cargo racks are the tall collision blocks; labels and lanes differ.
+            for y in [8., 13., 18., 22.] {
+                box_faces(&mut f, [1., y, 0.003], [26., y + 0.08, 0.009], trim);
+                for x in [2., 8., 16., 22.] {
+                    box_faces(&mut f, [x, y, 2.96], [x + 1.7, y + 0.16, 3.12], lamp);
+                }
             }
         }
-        for x in [11.15, 15.75] {
-            box_faces(&mut f, [x, 1., 0.002], [x + 0.10, 7., 0.008], TRIM);
+        Site::Repair => {
+            // Overhead coolant pipes and blue service strips.
+            for x in [3., 7., 19., 23.] {
+                box_faces(&mut f, [x, 1., 2.96], [x + 0.28, 25., 3.18], trim);
+                box_faces(&mut f, [x + 0.4, 1., 3.18], [x + 0.52, 25., 3.32], metal);
+            }
         }
-        // Dock threshold with cyan status strips.
-        box_faces(&mut f, [12., 1.02, 0.002], [15., 1.22, 0.01], LIGHT);
-        box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
-        f
-    })
+    }
+    f
 }
 
 /// Models sit on the deck; the same manifest hides them on CPU and GLES.
 pub fn loot_faces(missing: u8) -> impl Iterator<Item = &'static Face> {
-    static MODELS: OnceLock<[Vec<Face>; 5]> = OnceLock::new();
-    MODELS
-        .get_or_init(|| std::array::from_fn(make_loot))
-        .iter()
-        .enumerate()
-        .filter(move |(i, _)| missing & (1 << i) == 0)
-        .flat_map(|(_, faces)| faces)
+    Site::Noon.loot_faces(missing)
 }
-fn make_loot(i: usize) -> Vec<Face> {
-    let mut out = Vec::with_capacity(36);
-    let p = LOOT[i];
-
+fn make_loot(i: usize, p: Vec2) -> Vec<Face> {
+    let mut out = Vec::with_capacity(48);
     let mut block = |lo: V, hi: V, c: C| {
         let off = |v: V| [v[0] + p.x, v[1] + p.y, v[2]];
         box_faces(&mut out, off(lo), off(hi), c);
@@ -170,6 +335,21 @@ fn make_loot(i: usize) -> Vec<Face> {
             }
         }
     }
+    block(
+        [-0.085, -0.06, 0.32],
+        [0.085, 0.06, 0.42],
+        [0.98, 0.66, 0.16, 0.641],
+    );
+    block(
+        [-0.32, -0.32, 0.004],
+        [0.32, -0.28, 0.009],
+        [0.98, 0.66, 0.16, 0.641],
+    );
+    block(
+        [-0.32, 0.28, 0.004],
+        [0.32, 0.32, 0.009],
+        [0.98, 0.66, 0.16, 0.641],
+    );
     out
 }
 #[cfg(test)]
@@ -177,23 +357,27 @@ mod tests {
     use super::*;
     #[test]
     fn all_loot_has_a_connected_route_and_disappears() {
-        let g = collision_grid();
-        let mut visited = [false; WIDTH * HEIGHT];
-        let mut q = vec![2 * WIDTH + 13];
-        visited[q[0]] = true;
-        while let Some(i) = q.pop() {
-            for j in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
-                if !g[j] && !visited[j] {
-                    visited[j] = true;
-                    q.push(j);
+        for site in Site::ALL {
+            let g = site.grid();
+            let mut visited = [false; WIDTH * HEIGHT];
+            let mut q = vec![2 * WIDTH + 13];
+            visited[q[0]] = true;
+            while let Some(i) = q.pop() {
+                for j in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
+                    if !g[j] && !visited[j] {
+                        visited[j] = true;
+                        q.push(j);
+                    }
                 }
             }
+            for p in site.loot().into_iter().chain(site.guards()) {
+                assert!(visited[p.y as usize * WIDTH + p.x as usize]);
+            }
+            assert!(site.faces().len() > 100);
+            assert_eq!(site.loot_faces(31).count(), 0);
+            assert!(site.loot_faces(0).count() > site.loot_faces(1).count());
         }
-        for p in LOOT {
-            assert!(visited[p.y as usize * WIDTH + p.x as usize]);
-        }
-        assert!(faces().len() > 100);
-        assert_eq!(loot_faces(31).count(), 0);
-        assert!(loot_faces(0).count() > loot_faces(1).count());
+        assert_ne!(Site::Noon.grid(), Site::Cargo.grid());
+        assert_ne!(Site::Cargo.grid(), Site::Repair.grid());
     }
 }

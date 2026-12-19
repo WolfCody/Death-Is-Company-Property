@@ -13,7 +13,7 @@ fn main() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut screen = vec![[0; 4]; WIDTH * HEIGHT];
     let mut images = Vec::new();
-    for next in [(22, 200), (144, 200), (20, 200)] {
+    for next in [(285, 150), (285, 200), (20, 200)] {
         terminal.render(data, &mut screen);
         images.push(screen.clone());
         terminal.touch_down(1, Some(next));

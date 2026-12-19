@@ -36,6 +36,8 @@ pub struct EnemyPose {
     pub reload: f32,
     pub plates: [f32; 2],
     pub down: f32,
+    pub expedition: bool,
+    pub looted: bool,
 }
 
 pub(super) fn emit(
@@ -104,7 +106,11 @@ pub(super) fn emit(
             }
         }
     };
-    let cloth = FATIGUES[id];
+    let cloth = if pose.expedition {
+        [0x6A715E, 0xB07C40, 0x36434B, 0x64404E][id]
+    } else {
+        FATIGUES[id]
+    };
     let gun = 1.173 - 0.18 * reload + if firing { 0.023 } else { 0. };
     for i in [-1., 1.] {
         let step = (stride + 0.04) * i;
@@ -274,7 +280,29 @@ pub(super) fn emit(
             );
         }
     }
-    if ak.is_none() {
+    if pose.expedition {
+        // Roles read from utility packs, collar and shoulder silhouettes.
+        match id {
+            0 => part(0x89958A, [-0.20, 0., 1.04], [0.11, 0.16, 0.21], [0., 0.]),
+            1 => part(0xCE954B, [-0.15, 0., 0.89], [0.06, 0.12, 0.13], [0., 0.]),
+            2 => {
+                for l in [-0.26, 0.26] {
+                    part(IRON, [0.02, l, 1.15], [0.16, 0.11, 0.1], [0., 0.]);
+                }
+                part(BLACK, [-0.22, 0., 1.10], [0.12, 0.20, 0.24], [0., 0.]);
+            }
+            _ => part(0x835563, [-0.13, 0., 1.32], [0.08, 0.11, 0.09], [0., 0.]),
+        }
+        if fallen && !pose.looted {
+            part(
+                0xFFBF66,
+                [0.23, -0.08, 1.12],
+                [0.055, 0.055, 0.055],
+                [0., 0.],
+            );
+        }
+    }
+    if !pose.looted && ak.is_none() {
         part(WEB, [0.152, -0.082, gun], [0.109, 0.042, 0.044], [0., 0.]);
         part(BLACK, [0.344, -0.082, gun], [0.142, 0.042, 0.055], [0., 0.]);
         part(
@@ -310,7 +338,7 @@ pub(super) fn emit(
             [0.052, 0.],
         );
     }
-    if let Some(ak) = ak {
+    if let Some(ak) = ak.filter(|_| !pose.looted) {
         ak.emit(gun, reload, |triangle, color| {
             vertex(triangle.map(|[u, l, h]| point(u, l, h)), color);
         });
@@ -331,6 +359,8 @@ mod tests {
             reload: 0.,
             plates: [10., 20.],
             down: 0.,
+            expedition: false,
+            looted: false,
         }
     }
 

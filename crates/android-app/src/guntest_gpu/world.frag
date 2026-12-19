@@ -21,6 +21,10 @@ float noise(vec2 p) {
 }
 void main() {
     vec3 albedo = v_color.rgb;
+    if (v_color.a < .25) {
+        frag_color=vec4(albedo*v_color.a,v_color.a);
+        return;
+    }
     if (abs(v_color.a - .641) < .002) {
         frag_color = vec4(albedo * 1.3, 1.0);
         return;

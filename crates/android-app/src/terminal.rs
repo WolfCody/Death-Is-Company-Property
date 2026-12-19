@@ -184,6 +184,7 @@ impl AppUi {
                     self.readout.salvage = 0;
                     self.readout.debt = self.payroll.debt;
                     self.terminal.cash = self.payroll.cash;
+                    self.terminal.site = self.payroll.site;
                 }
             }
         }
@@ -266,10 +267,14 @@ impl AppUi {
                     self.drill = Some(if self.terminal.campaign {
                         self.paused_shift
                             .take()
-                            .unwrap_or_else(|| self.payroll.launch())
+                            .unwrap_or_else(|| self.payroll.launch_site(self.payroll.site))
                     } else {
                         Drill::default()
                     });
+                    #[cfg(all(target_os = "android", feature = "device-smoke"))]
+                    if let Some(site) = self.drill.as_ref().and_then(Drill::site) {
+                        log::warn!("COMPANY_SMOKE site {}", site.name());
+                    }
                 }
             }
         }
@@ -388,8 +393,11 @@ impl AppUi {
             return;
         };
         let CameraSample { camera, weapon } = self.sample(drill);
-        self.scene
-            .set_station(drill.station().map(|(_, missing)| missing));
+        self.scene.set_station(
+            drill
+                .site()
+                .zip(drill.station().map(|(_, missing)| missing)),
+        );
         self.scene.render_fighters_lit(
             &mut self.pixels,
             width,
@@ -408,6 +416,8 @@ impl AppUi {
                 reload: a.reload,
                 plates: a.plates,
                 down: a.down,
+                expedition: drill.site().is_some(),
+                looted: a.looted,
             }),
         );
         self.traces.clear();
@@ -420,7 +430,9 @@ impl AppUi {
         }));
         self.scene
             .traces(&mut self.pixels, width, height, camera, &self.traces);
-        let model = if drill.station().is_some() {
+        self.scene
+            .smoke(&mut self.pixels, width, height, camera, drill.smoke());
+        let model = if drill.pistol() {
             &mut self.pistol
         } else {
             &mut self.foreground
@@ -546,6 +558,7 @@ struct GpuWindow {
     egl: EglWindow,
     hud: Vec<[u8; 4]>,
     fighters: Vec<EnemyPose>,
+    smoke: Vec<company_game::drill::Smoke>,
 }
 
 #[cfg(target_os = "android")]
@@ -559,6 +572,7 @@ impl GpuWindow {
             egl,
             hud: vec![[0; 4]; n],
             fighters: Vec::with_capacity(4),
+            smoke: Vec::with_capacity(32),
         })
     }
     fn paint(&mut self, app: &AndroidApp, ui: &mut AppUi) -> Result<(), String> {
@@ -603,6 +617,8 @@ impl GpuWindow {
                 reload: a.reload,
                 plates: a.plates,
                 down: a.down,
+                expedition: d.site().is_some(),
+                looted: a.looted,
             }));
             ui.traces.clear();
             ui.traces.extend(d.traces().map(|t| Trace {
@@ -612,10 +628,13 @@ impl GpuWindow {
                 impact: t.impact,
                 struck_target: t.struck_target,
             }));
+            self.smoke.clear();
+            self.smoke.extend(d.smoke());
             let size = [hud::WIDTH as i32, hud::HEIGHT as i32];
             self.scene.render(ArenaFrame {
                 viewport,
-                station: d.station().map(|(_, missing)| missing),
+                station: d.site().zip(d.station().map(|(_, missing)| missing)),
+                pistol: d.pistol(),
                 internal: [1280, 576],
                 camera,
                 lighting: ArenaLighting {
@@ -624,6 +643,7 @@ impl GpuWindow {
                 },
                 fighters: &self.fighters,
                 traces: &ui.traces,
+                smoke: &self.smoke,
                 time: d.elapsed(),
                 bodycam: ui.terminal.settings().bodycam,
                 foreground: weapon,
@@ -678,6 +698,7 @@ pub fn run(app: AndroidApp) {
             Ok(save) => {
                 ui.readout.debt = save.debt;
                 ui.terminal.cash = save.cash;
+                ui.terminal.site = save.site;
                 ui.payroll = save;
             }
             Err(e) => {
@@ -806,6 +827,11 @@ pub fn run(app: AndroidApp) {
                 let before = ui.controls.presentation_flags();
                 let before_settings = ui.terminal.settings();
                 let status = ui.route(event, view, landscape);
+                if let Some(link) = ui.terminal.take_link() {
+                    if let Err(e) = crate::external_link::open(&app, link) {
+                        log::warn!("Open creator link: {e}");
+                    }
+                }
                 let settings = ui.terminal.settings();
                 if settings != before_settings {
                     #[cfg(feature = "device-smoke")]
@@ -898,7 +924,7 @@ pub fn run(app: AndroidApp) {
             while accumulated >= TICK {
                 #[cfg(feature = "device-smoke")]
                 let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
-                let pistol = ui.drill.as_ref().is_some_and(|d| d.station().is_some());
+                let pistol = ui.drill.as_ref().is_some_and(Drill::pistol);
                 let events = ui.step_batch((accumulated.as_nanos() / TICK.as_nanos()) as u32);
                 #[cfg(feature = "device-smoke")]
                 {
@@ -1144,29 +1170,31 @@ mod tests {
     #[test]
     fn shift_pauses_across_lab_and_returns_with_cargo() {
         let mut ui = AppUi::new();
-        tap(&mut ui, 169., 200.);
-        tap(&mut ui, 240., 200.);
-        tap(&mut ui, 240., 145.);
+        tap(&mut ui, 105., 150.);
         assert!(ui.drill.as_ref().unwrap().station().is_some());
         walk(&mut ui, 0., -42., 42);
         tap(&mut ui, 387., 52.);
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         tap(&mut ui, 384., 199.);
         assert!(ui.terminal.paused);
-        tap(&mut ui, 240., 200.);
+        tap(&mut ui, 285., 150.);
+        tap(&mut ui, 180., 200.);
         assert!(ui.drill.as_ref().unwrap().station().is_none());
         tap(&mut ui, 384., 199.);
-        tap(&mut ui, 240., 145.);
+        ui.back();
+        tap(&mut ui, 105., 150.);
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
-        assert_eq!(ui.terminal.screen(), Screen::Suit);
+        assert_eq!(ui.terminal.screen(), Screen::Terminal);
+        assert_eq!(ui.terminal.site, wolf_engine::noon::Site::Cargo);
         assert_eq!(ui.terminal.cash, 80);
         assert!(!ui.terminal.paused);
     }
 
     fn enter(ui: &mut AppUi) {
-        tap(ui, 169., 200.);
+        tap(ui, 285., 150.);
+        tap(ui, 285., 200.);
         assert_eq!(ui.terminal.screen(), Screen::Briefing);
         tap(ui, 240., 200.);
         assert_eq!(ui.terminal.screen(), Screen::Suit);
@@ -1428,7 +1456,8 @@ mod tests {
     fn ship_radio_leaves_the_live_contract_and_lab_alone() {
         let mut ui = AppUi::new();
         let contract = ui.readout;
-        tap(&mut ui, 180., 203.);
+        tap(&mut ui, 285., 150.);
+        tap(&mut ui, 285., 203.);
         for y in [170., 210.] {
             tap(&mut ui, 150., 152.);
             tap(&mut ui, 150., y);
