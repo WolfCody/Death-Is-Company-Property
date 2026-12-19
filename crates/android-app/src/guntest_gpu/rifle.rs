@@ -15,10 +15,16 @@ pub(super) struct Rifle {
     count: i32,
     uniforms: [i32; 12],
     socket: V3,
+    pm: bool,
 }
 impl Rifle {
-    pub fn new() -> Result<Self, String> {
-        let mesh = wf516::field_mesh().map_err(|e| format!("WF516 mesh: {e:?}"))?;
+    pub fn new(pm: bool) -> Result<Self, String> {
+        let mesh = (if pm {
+            wf516::pm::mesh()
+        } else {
+            wf516::field_mesh()
+        })
+        .map_err(|e| format!("WF516 mesh: {e:?}"))?;
         let mut vertices = Vec::with_capacity(mesh.triangles().len() * 3);
         for t in mesh.triangles() {
             let group = match t.part {
@@ -37,6 +43,7 @@ impl Rifle {
         let program = program(include_str!("rifle.vert"), include_str!("rifle.frag"))?;
         let mut rifle = Self {
             program,
+            pm,
             count: vertices.len() as i32,
             socket: mesh.muzzle_socket,
             uniforms: [
@@ -79,7 +86,11 @@ impl Rifle {
 
     pub fn draw(&self, pose: Pose, view: [V3; 4], scale: [f32; 2]) {
         let rig = Wf516Rig::with_sight(pose.motion, pose.roll, pose.sight);
-        let parts = wf516::part_offsets(pose.reload, pose.bolt);
+        let parts = if self.pm {
+            wf516::pm::offsets(pose.reload, pose.bolt)
+        } else {
+            wf516::part_offsets(pose.reload, pose.bolt)
+        };
         let sun = |[x, y, z]: V3| -0.34 * x + 0.46 * y + 0.82 * z;
         let light = [sun(view[1]), sun(view[2]), sun(view[3])];
         let vectors = rig

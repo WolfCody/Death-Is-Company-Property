@@ -20,6 +20,7 @@ const STEPS: [&[u8]; 6] = [
 
 struct Bank {
     rifle: StaticSoundData,
+    pm: [StaticSoundData; 4],
     steps: [StaticSoundData; 6],
 }
 static SOUNDS: OnceLock<Result<Bank, String>> = OnceLock::new();
@@ -41,12 +42,61 @@ fn load() -> Result<&'static Bank, String> {
             let steps = steps
                 .try_into()
                 .map_err(|_| String::from("wrong number of footsteps"))?;
-            Ok(Bank { rifle, steps })
+            Ok(Bank {
+                rifle,
+                steps,
+                pm: std::array::from_fn(pm_sound),
+            })
         })
         .as_ref()
         .map_err(Clone::clone)
 }
 
+/// Original stylized station sound effects. Generated once and shared by
+/// cheap Kira handles; no allocation or synthesis on a trigger press.
+fn pm_sound(kind: usize) -> StaticSoundData {
+    let mut seed = 0x1234_9876u32.wrapping_add(kind as u32);
+    let mut previous = 0.;
+    let len = if kind == 0 { RATE / 2 } else { RATE / 7 };
+    let frames = (0..len)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let n = seed as f32 / u32::MAX as f32 * 2. - 1.;
+            let low = previous * 0.82 + n * 0.18;
+            let high = n - low;
+            previous = low;
+            let env = |start: f32, decay: f32| {
+                if t >= start {
+                    (-(t - start) * decay).exp()
+                } else {
+                    0.
+                }
+            };
+            let sound = if kind == 0 {
+                (high * 0.76 + low * 0.94) * env(0., 105.)
+                    + low * 0.40 * env(0., 15.)
+                    + high * 0.12 * env(0.026, 35.)
+                    + low * 0.18 * env(0.071, 22.)
+                    + low * 0.13 * env(0.113, 24.)
+            } else {
+                let f = 580. + kind as f32 * 260.;
+                (high * 0.30 + (t * f * std::f32::consts::TAU).sin() * 0.28) * env(0., 115.)
+                    + high * 0.16 * env(0.043, 150.)
+            };
+            let v = (sound * 0.85).clamp(-0.95, 0.95);
+            kira::Frame { left: v, right: v }
+        })
+        .collect::<Vec<_>>();
+    StaticSoundData {
+        sample_rate: RATE as u32,
+        frames: frames.into(),
+        settings: Default::default(),
+        slice: None,
+    }
+}
 /// Cheap handles referencing shared decoded buffers; no file or decode during a shot.
 pub struct DrillBank {
     bank: &'static Bank,
@@ -62,6 +112,12 @@ impl DrillBank {
             previous: 3,
             step: 0,
         })
+    }
+    pub fn pm_fire(&self) -> StaticSoundData {
+        self.bank.pm[0].clone()
+    }
+    pub fn pm_reload(&self, i: usize) -> Option<StaticSoundData> {
+        self.bank.pm.get(i + 1).cloned()
     }
     pub fn fire(&mut self, indoors: bool) -> StaticSoundData {
         // The donor's deterministic no-repeat take selection.
@@ -139,13 +195,21 @@ pub mod android {
         pub fn emit_hostile(&mut self, distance: f32, pan: f32, voice: u8) {
             let _ = self.manager.play(self.bank.hostile(distance, pan, voice));
         }
-        pub fn emit(&mut self, shot: bool, reload: u8, steps: u8) {
+        pub fn emit(&mut self, shot: bool, reload: u8, steps: u8, pm: bool) {
             if shot {
-                let _ = self.manager.play(self.bank.fire(true));
+                let _ = self.manager.play(if pm {
+                    self.bank.pm_fire()
+                } else {
+                    self.bank.fire(true)
+                });
             }
             for i in 0..3 {
                 if reload & (1 << i) != 0 {
-                    if let Some(clip) = self.bank.reload(i) {
+                    if let Some(clip) = if pm {
+                        self.bank.pm_reload(i)
+                    } else {
+                        self.bank.reload(i)
+                    } {
                         let _ = self.manager.play(clip);
                     }
                 }
@@ -160,6 +224,17 @@ pub mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pm_bank_is_finite_and_distinct() {
+        let bank = DrillBank::new().unwrap();
+        let p = bank.pm_fire();
+        assert_eq!(p.num_frames(), RATE / 2);
+        assert!(p
+            .frames
+            .iter()
+            .all(|s| s.left.is_finite() && s.left.abs() <= 1.));
+        assert!(bank.pm_reload(0).is_some());
+    }
     #[test]
     fn original_report_and_cues_decode_and_share_the_original_pcm() {
         let mut a = DrillBank::new().unwrap();

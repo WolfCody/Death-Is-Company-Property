@@ -11,31 +11,31 @@ pub struct Item {
 pub const ITEMS: [Item; 5] = [
     Item {
         name: "COIL",
-        pos: Vec2::new(13.5, 6.5),
+        pos: wolf_engine::noon::LOOT[0],
         price: 80,
     },
     Item {
         name: "LOCK",
-        pos: Vec2::new(22.5, 5.5),
+        pos: wolf_engine::noon::LOOT[1],
         price: 240,
     },
     Item {
         name: "MOTOR",
-        pos: Vec2::new(18.5, 14.5),
+        pos: wolf_engine::noon::LOOT[2],
         price: 160,
     },
     Item {
         name: "SOUP",
-        pos: Vec2::new(7.5, 17.5),
+        pos: wolf_engine::noon::LOOT[3],
         price: 60,
     },
     Item {
         name: "RELAY",
-        pos: Vec2::new(23.5, 22.5),
+        pos: wolf_engine::noon::LOOT[4],
         price: 110,
     },
 ];
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Payroll {
     pub cash: i64,
     pub debt: i64,
@@ -56,8 +56,33 @@ pub struct Receipt {
     pub paid: i64,
 }
 impl Payroll {
+    /// Only closed shifts are checkpointed. The live session is kept in RAM.
+    pub fn encode(&self) -> String {
+        format!(
+            "NOON1\n{} {} {} {}\n",
+            self.cash, self.debt, self.sold, self.closed
+        )
+    }
+    pub fn decode(raw: &str) -> Option<Self> {
+        let mut fields = raw.split_whitespace();
+        if fields.next()? != "NOON1" {
+            return None;
+        }
+        let record = Self {
+            cash: fields.next()?.parse().ok()?,
+            debt: fields.next()?.parse().ok()?,
+            sold: fields.next()?.parse().ok()?,
+            closed: fields.next()?.parse().ok()?,
+        };
+        (record.cash >= 0
+            && record.debt >= 0
+            && record.sold < 32
+            && record.closed < u64::MAX
+            && fields.next().is_none())
+        .then_some(record)
+    }
     pub fn launch(&self) -> Drill {
-        Drill {
+        let mut d = Drill {
             shift: Some(Manifest {
                 run: self.closed + 1,
                 missing: self.sold,
@@ -65,7 +90,26 @@ impl Payroll {
                 returned: false,
             }),
             ..Default::default()
+        };
+        for (i, &wall) in wolf_engine::noon::collision_grid().iter().enumerate() {
+            d.arena.set(
+                i % super::WIDTH,
+                i / super::WIDTH,
+                if wall {
+                    wolf_engine::Cell::Wall
+                } else {
+                    wolf_engine::Cell::Floor
+                },
+            );
         }
+        d.squad.station = true;
+        d.weapon = wolf_engine::guntest_weapon::WeaponState::new(
+            wolf_engine::guntest_weapon::MAKAROV_GAMEPLAY_PROFILE,
+            8,
+            24,
+        )
+        .expect("valid PM profile");
+        d
     }
     pub fn settle(&mut self, d: &Drill) -> Option<Receipt> {
         let m = d.shift.as_ref()?;
@@ -135,6 +179,31 @@ impl Drill {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pm_only_in_station_and_checkpoint_round_trip() {
+        let mut pay = Payroll::default();
+        let mut d = pay.launch();
+        assert_eq!(d.ammo(), (8, 24));
+        assert_eq!(Drill::default().ammo(), (30, u16::MAX));
+        for _ in 0..240 {
+            d.step(
+                super::super::DrillInput {
+                    fire: true,
+                    ..Default::default()
+                },
+                1. / 120.,
+            );
+        }
+        assert_eq!(d.ammo(), (7, 24), "one press, one shot");
+        d.player.position = ITEMS[0].pos;
+        d.interact();
+        d.player.position = SPAWN;
+        d.interact();
+        pay.settle(&d).unwrap();
+        assert_eq!(Payroll::decode(&pay.encode()), Some(pay));
+        assert!(Payroll::decode("NOON1 -1 0 0 0").is_none());
+        assert!(Payroll::decode("NOON1 1 0 32 0").is_none());
+    }
     #[test]
     fn payroll_is_once_only_and_the_lab_cannot_collect() {
         let mut pay = Payroll::default();

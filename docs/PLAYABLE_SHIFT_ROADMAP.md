@@ -1,6 +1,6 @@
 # Playable shift roadmap
 
-Contract 001 now reuses the 3D simulation with a separate in-memory manifest and payroll. See [the route](SHIFT_001_RU.md) and [controls](../README.md). The sequence below records the original acceptance plan. The scanner stands in for physical props. A dedicated station mesh, durable saves and narrative consequences remain open.
+Contract 001 now reuses the 3D simulation with a separate in-memory manifest and payroll. See [the route](SHIFT_001_RU.md) and [controls](../README.md). The sequence below records the original acceptance plan. The Noon station now has its own shared collision plan, rendered salvage props, and an atomic checkpoint for completed payroll. Active shifts are in-memory; narrative consequences and persistent live-shift snapshots remain open.
 
 ## Historical baseline
 

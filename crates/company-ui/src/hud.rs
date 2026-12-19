@@ -925,7 +925,7 @@ pub fn station_overlay(
         shift::{Action, ITEMS},
         SPAWN,
     };
-    use wolf_engine::guntest_map::{collision_grid, WIDTH as W};
+    use wolf_engine::{guntest_map::WIDTH as W, noon::collision_grid};
     let Some((pos, missing)) = drill.station() else {
         return;
     };
@@ -935,6 +935,8 @@ pub fn station_overlay(
     let mut p = Paint(pixels);
     let panel = [12, 22, 26, 255];
     p.fill(MODEL, panel);
+    p.fill(super::rect(184, 19, 47, 9), panel);
+    p.text(185, 20, "PM", TEAL);
     let (key, line, color) = if drill.health() == 0 {
         ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
     } else {
