@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CPU perspective renderer for the isolated GuNTest arena.
-//! The collision tile callback determines the same wall volumes drawn here.
+//! Renders the original Dungeon map geometry through Company's own rasterizer.
+use wolf_engine::guntest_map;
 type V3 = [f32; 3];
 type Color = [u8; 4];
 
 const NEAR: f32 = 0.06;
-const CEILING: f32 = 3.45;
 const VOID: Color = [11, 15, 19, 255];
 const TARGET: Color = [202, 144, 63, 255];
 
 /// X/Y are arena coordinates; Z is altitude. Angles are in radians.
-/// Yaw zero faces +X, positive yaw turns toward +Y; positive pitch looks up.
+/// As in Dungeon, yaw zero faces +Y and +X is to the right; positive pitch looks up.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub x: f32,
@@ -34,27 +34,12 @@ fn lerp(a: V3, b: V3, t: f32) -> V3 {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+#[derive(Default)]
 pub struct SceneRenderer {
-    map_width: i32,
-    map_height: i32,
     depth: Vec<f32>,
 }
 
-impl Default for SceneRenderer {
-    fn default() -> Self {
-        Self::new(27, 26)
-    }
-}
-
 impl SceneRenderer {
-    pub fn new(map_width: i32, map_height: i32) -> Self {
-        Self {
-            map_width: map_width.clamp(0, 128),
-            map_height: map_height.clamp(0, 128),
-            depth: Vec::new(),
-        }
-    }
-
     /// Overwrites the image with a depth-tested perspective view. Active
     /// dummies are simple world-space volumes; they cannot occupy HUD space
     /// when obstructed by an arena wall. Scratch depth storage is reused.
@@ -64,7 +49,6 @@ impl SceneRenderer {
         width: usize,
         height: usize,
         camera: Camera,
-        wall: impl Fn(i32, i32) -> bool,
         targets: &[(f32, f32, bool)],
     ) {
         let Some(len) = width.checked_mul(height) else {
@@ -93,72 +77,20 @@ impl SceneRenderer {
         self.depth.fill(0.);
         let mut view = Raster::new(pixels, &mut self.depth, width, height, camera);
 
-        for y in 0..self.map_height {
-            for x in 0..self.map_width {
-                if wall(x, y) {
-                    continue;
-                }
-                let (u, v) = (x as f32, y as f32);
-                let corners = [[u, v], [u + 1., v], [u + 1., v + 1.], [u, v + 1.]];
-                let shade = ((x ^ y) & 1) as u8 * 6;
-                view.quad(
-                    corners.map(|[x, y]| [x, y, 0.]),
-                    fixture_light([49 + shade, 53 + shade, 54 + shade, 255], x, y),
-                );
-                view.quad(
-                    corners.map(|[x, y]| [x, y, CEILING]),
-                    fixture_light([31 + shade, 36 + shade, 42 + shade, 255], x, y),
-                );
-                for (side, (dx, dy)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
-                    if x + dx < 0
-                        || x + dx >= self.map_width
-                        || y + dy < 0
-                        || y + dy >= self.map_height
-                        || wall(x + dx, y + dy)
-                    {
-                        let a = corners[side];
-                        let b = corners[(side + 1) % 4];
-                        view.bulkhead(a, b, fixture_light(color_for_wall(x, y, side), x, y));
-                    }
-                }
-
-                // Recessed red and ice-blue ceiling bars in the three GuNTest lanes.
-                if matches!(x, 4 | 13 | 22) && y % 4 == 0 {
-                    let lamp = if y % 8 == 0 {
-                        [201, 65, 44, 255]
-                    } else {
-                        [173, 214, 224, 255]
-                    };
-                    view.quad(
-                        [
-                            [u - 0.17, v + 0.34, 3.33],
-                            [u + 1.17, v + 0.34, 3.33],
-                            [u + 1.17, v + 0.48, 3.33],
-                            [u - 0.17, v + 0.48, 3.33],
-                        ],
-                        lamp,
-                    );
-                }
-                if x == 13 && y % 3 == 0 {
-                    view.quad(
-                        [
-                            [u + 0.46, v + 0.12, 0.004],
-                            [u + 0.54, v + 0.12, 0.004],
-                            [u + 0.54, v + 0.64, 0.004],
-                            [u + 0.46, v + 0.64, 0.004],
-                        ],
-                        [150, 104, 47, 255],
-                    );
-                }
-            }
+        for face in guntest_map::faces() {
+            let [r, g, b, _material] = face.color;
+            view.quad(
+                face.corners,
+                [r, g, b, 1.0].map(|c| (c * 255.0).round() as u8),
+            );
         }
         for &(x, y, alive) in targets {
             if !alive
                 || !x.is_finite()
                 || !y.is_finite()
-                || !(0.0..self.map_width as f32).contains(&x)
-                || !(0.0..self.map_height as f32).contains(&y)
-                || wall(x.floor() as i32, y.floor() as i32)
+                || !(0.0..guntest_map::WIDTH as f32).contains(&x)
+                || !(0.0..guntest_map::HEIGHT as f32).contains(&y)
+                || guntest_map::collision_grid()[y as usize * guntest_map::WIDTH + x as usize]
             {
                 continue;
             }
@@ -251,33 +183,6 @@ impl SceneRenderer {
     }
 }
 
-// Static bounce from the visible utility fixtures. Original Company colors
-// and geometry; no texture or lighting data from the Dungeon renderer.
-fn fixture_light(mut base: Color, x: i32, y: i32) -> Color {
-    let lane = [4i32, 13, 22]
-        .into_iter()
-        .map(|c| (x - c).abs())
-        .min()
-        .unwrap_or(8);
-    let line = (y + 2).div_euclid(4) * 4;
-    let falloff = (9 - (lane * lane + (y - line) * (y - line))).max(0) as u8;
-    let tint = if line % 8 == 0 { [3, 1, 0] } else { [0, 2, 3] };
-    for i in 0..3 {
-        base[i] = base[i].saturating_add(falloff * tint[i]);
-    }
-    base
-}
-
-fn color_for_wall(x: i32, y: i32, side: usize) -> Color {
-    let light = ((x * 17 + y * 13).rem_euclid(4) * 3) as u8;
-    let (r, g, b) = if side & 1 == 0 {
-        (92, 98, 98)
-    } else {
-        (76, 83, 86)
-    };
-    [r + light, g + light, b + light, 255]
-}
-
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -305,8 +210,8 @@ impl<'a> Raster<'a> {
         let (sy, cy) = camera.yaw.sin_cos();
         let (sp, cp) = camera.pitch.sin_cos();
         let (sr, cr) = camera.roll.sin_cos();
-        let r = [-sy, cy, 0.];
-        let u = [-sp * cy, -sp * sy, cp];
+        let r = [cy, -sy, 0.];
+        let u = [-sp * sy, -sp * cy, cp];
         Self {
             pixels,
             depth,
@@ -316,7 +221,7 @@ impl<'a> Raster<'a> {
             origin: [camera.x, camera.y, camera.z],
             right: std::array::from_fn(|i| r[i] * cr + u[i] * sr),
             up: std::array::from_fn(|i| u[i] * cr - r[i] * sr),
-            forward: [cp * cy, cp * sy, sp],
+            forward: [cp * sy, cp * cy, sp],
         }
     }
 
@@ -377,23 +282,6 @@ impl<'a> Raster<'a> {
                     *v = (f32::from(*v) + (f32::from(c) - f32::from(*v)) * a) as u8;
                 }
             }
-        }
-    }
-
-    fn bulkhead(&mut self, [x, y]: [f32; 2], [u, v]: [f32; 2], paint: Color) {
-        // Non-overlapping strips prevent coplanar seams/z-fighting.
-        for (z, cap, color) in [
-            (0., 0.21, [32, 39, 45, 255]),
-            (0.21, 0.29, [157, 106, 51, 255]),
-            (0.29, 0.41, [51, 58, 61, 255]),
-            (0.41, 2.44, paint),
-            (2.44, 2.49, [50, 60, 63, 255]),
-            (2.49, 2.86, paint),
-            (2.86, 2.88, [45, 53, 58, 255]),
-            (2.88, 2.96, [41, 48, 53, 255]),
-            (2.96, CEILING, paint),
-        ] {
-            self.quad([[x, y, z], [u, v, z], [u, v, cap], [x, y, cap]], color);
         }
     }
 
@@ -513,57 +401,70 @@ mod tests {
 
     fn camera() -> Camera {
         Camera {
-            x: 1.5,
-            y: 3.5,
+            x: 7.5,
+            y: 4.5,
             z: 1.35,
-            yaw: 0.,
+            yaw: std::f32::consts::FRAC_PI_2,
             pitch: 0.,
             roll: 0.,
         }
     }
 
     #[test]
+    fn original_map_is_not_mirrored_from_spawn() {
+        let cam = Camera {
+            x: 13.5,
+            y: 2.5,
+            z: 1.65,
+            yaw: 0.,
+            pitch: 0.,
+            roll: 0.,
+        };
+        let r = Raster::new(&mut [], &mut [], 480, 216, cam);
+        // The painted wall at X≈16 belongs to the right side of the entry lane.
+        let stencil = r.project(r.view([15.95, 4.7, 1.65]));
+        assert!(stencil[0] > 240.);
+    }
+
+    #[test]
     fn tracer_respects_world_depth_and_is_visible_in_front_of_cover() {
-        let mut renderer = SceneRenderer::new(9, 7);
+        let mut renderer = SceneRenderer::default();
         let mut frame = vec![VOID; 160 * 96];
-        let wall = |x: i32, _| x == 4;
         let view = camera();
-        renderer.render(&mut frame, 160, 96, view, wall, &[]);
+        renderer.render(&mut frame, 160, 96, view, &[]);
         let original = frame.clone();
         let mut trace = Trace {
-            from: [5.1, 3.25, 1.3],
-            to: [7.0, 3.7, 1.4],
+            from: [11.1, 4.25, 1.3],
+            to: [13.0, 4.7, 1.4],
             age: 0.06,
             impact: false,
             struck_target: false,
         };
         renderer.traces(&mut frame, 160, 96, view, &[trace]);
         assert_eq!(frame, original);
-        trace.from = [2.4, 3.25, 1.3];
-        trace.to = [3.9, 3.7, 1.4];
+        trace.from = [8.4, 4.25, 1.3];
+        trace.to = [9.9, 4.7, 1.4];
         renderer.traces(&mut frame, 160, 96, view, &[trace]);
         assert_ne!(frame, original);
     }
 
     #[test]
     fn depth_hides_dummy_behind_solid_geometry() {
-        let mut render = SceneRenderer::new(9, 7);
+        let mut render = SceneRenderer::default();
         let mut pixels = vec![VOID; 160 * 96];
-        let wall = |x: i32, _| x == 4;
-        render.render(&mut pixels, 160, 96, camera(), wall, &[]);
+        render.render(&mut pixels, 160, 96, camera(), &[]);
         let without = pixels.clone();
-        render.render(&mut pixels, 160, 96, camera(), wall, &[(6.5, 3.5, true)]);
+        render.render(&mut pixels, 160, 96, camera(), &[(12.5, 4.5, true)]);
         assert_eq!(pixels, without);
-        render.render(&mut pixels, 160, 96, camera(), wall, &[(2.9, 3.5, true)]);
+        render.render(&mut pixels, 160, 96, camera(), &[(8.9, 4.5, true)]);
         assert_ne!(pixels, without);
     }
 
     #[test]
     fn perspective_and_camera_roll_change_the_frame() {
-        let mut render = SceneRenderer::new(9, 7);
+        let mut render = SceneRenderer::default();
         let mut pixels = vec![VOID; 160 * 96];
-        let wall = |x: i32, _| x == 4;
-        render.render(&mut pixels, 160, 96, camera(), wall, &[]);
+        render.render(&mut pixels, 160, 96, camera(), &[]);
         let base = pixels.clone();
         assert!(base.iter().any(|p| *p != VOID));
         for camera in [
@@ -575,29 +476,36 @@ mod tests {
                 pitch: 0.19,
                 ..camera()
             },
-            Camera { y: 4.1, ..camera() },
+            Camera {
+                x: 8.1,
+                y: 5.0,
+                ..camera()
+            },
         ] {
-            render.render(&mut pixels, 160, 96, camera, wall, &[]);
-            assert_ne!(pixels, base);
+            render.render(&mut pixels, 160, 96, camera, &[]);
+            assert!(
+                pixels != base,
+                "pose should alter the projected geometry: {camera:?}"
+            );
         }
     }
 
     #[test]
     fn clips_through_near_plane_and_uses_bounded_pixel_prefix() {
-        let mut render = SceneRenderer::new(5, 5);
+        let mut render = SceneRenderer::default();
         let mut short = [[255; 4]; 3];
-        render.render(&mut short, usize::MAX, 2, camera(), |_, _| false, &[]);
+        render.render(&mut short, usize::MAX, 2, camera(), &[]);
         assert_eq!(short, [[255; 4]; 3]);
         let mut pixels = vec![[255; 4]; 128 * 96 + 1];
         let corner = Camera {
-            x: 1.99,
-            y: 3.5,
+            x: 9.99,
+            y: 4.5,
             z: 1.35,
-            yaw: 0.7,
+            yaw: std::f32::consts::FRAC_PI_2 - 0.7,
             pitch: 0.,
             roll: 0.,
         };
-        render.render(&mut pixels, 128, 96, corner, |x, _| x == 2, &[]);
+        render.render(&mut pixels, 128, 96, corner, &[]);
         assert_eq!(pixels[128 * 96], [255; 4]);
         assert!(pixels[..128 * 96].iter().any(|p| *p != VOID));
         assert!(pixels[..128 * 96].iter().all(|p| p[3] == 255));

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Stand-alone GuNTest reproduction. Occupancy is ported from Dungeon
-//! 67b76d483e4ad699a2cfa793d67c8b5344999dcd; never edits a salvage contract.
+//! Stand-alone GuNTest reproduction; never edits a salvage contract.
 use wolf_engine::dzek_motion::{Body, DzekMotion, Offsets, Wf516Rig, WALK_SPEED};
 use wolf_engine::{raycast, Arena, BodyPart, Cell, FireResult, HostileBrain, Operator, Vec2};
 
-pub const WIDTH: usize = 27;
-pub const HEIGHT: usize = 26;
+use wolf_engine::guntest_map;
+pub use wolf_engine::guntest_map::{HEIGHT, WIDTH};
 pub const CEILING: f32 = 3.45;
 pub const TARGET_HEIGHT: f32 = 1.80;
 pub const TARGET_RADIUS: f32 = 0.30;
-pub const SPAWN: Vec2 = Vec2::new(13.5, 2.5);
+pub const SPAWN: Vec2 = Vec2::new(
+    guntest_map::SPAWN.0 as f32 + 0.5,
+    guntest_map::SPAWN.1 as f32 + 0.5,
+);
 const EYE: f32 = 1.65;
 const BODY_RADIUS: f32 = 0.25;
 const EYE_RADIUS: f32 = 0.09;
@@ -20,38 +22,6 @@ const SPAWNS: [Vec2; 4] = [
     Vec2::new(20.5, 15.5),
     Vec2::new(14.5, 22.5),
 ];
-// Half-open rectangles from Dungeon world_mesh/gun_test.rs. Both the new
-// test renderer and the simulation consume this same cell map.
-const WALLS: [[usize; 4]; 27] = [
-    [0, 0, 27, 1],
-    [0, 25, 27, 26],
-    [0, 1, 1, 25],
-    [26, 1, 27, 25],
-    [10, 1, 11, 8],
-    [16, 1, 17, 8],
-    [12, 9, 15, 10],
-    [3, 7, 8, 8],
-    [19, 7, 24, 8],
-    [4, 3, 6, 4],
-    [21, 3, 23, 4],
-    [8, 11, 10, 14],
-    [17, 11, 19, 14],
-    [3, 12, 5, 13],
-    [22, 12, 24, 13],
-    [1, 16, 4, 17],
-    [23, 16, 26, 17],
-    [12, 15, 15, 18],
-    [6, 18, 9, 19],
-    [18, 18, 21, 19],
-    [10, 19, 11, 21],
-    [16, 19, 17, 21],
-    [2, 21, 5, 22],
-    [22, 21, 25, 22],
-    [7, 22, 8, 25],
-    [19, 22, 20, 25],
-    [12, 20, 15, 21],
-];
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DrillInput {
     pub forward: f32,
@@ -123,17 +93,12 @@ pub struct Drill {
 impl Default for Drill {
     fn default() -> Self {
         let mut arena = Arena::default();
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                arena.set(x, y, Cell::Floor);
-            }
-        }
-        for [l, t, r, b] in WALLS {
-            for y in t..b {
-                for x in l..r {
-                    arena.set(x, y, Cell::Wall);
-                }
-            }
+        for (i, &wall) in guntest_map::collision_grid().iter().enumerate() {
+            arena.set(
+                i % WIDTH,
+                i / WIDTH,
+                if wall { Cell::Wall } else { Cell::Floor },
+            );
         }
         Self {
             arena,
@@ -146,7 +111,7 @@ impl Default for Drill {
                     brain,
                 }
             }),
-            yaw: core::f32::consts::FRAC_PI_2,
+            yaw: 0.0,
             pitch: 0.0,
             lean: 0.0,
             reload_remaining: 0.0,
@@ -157,7 +122,7 @@ impl Default for Drill {
             mass: Body::default(),
             held_weapon: {
                 let mut m = DzekMotion::default();
-                m.prime(core::f32::consts::FRAC_PI_2, 0.0);
+                m.prime(0.0, 0.0);
                 m
             },
             next_trace: 0,
@@ -434,7 +399,7 @@ fn axis(x: f32) -> f32 {
 
 fn basis(yaw: f32) -> (Vec2, Vec2) {
     let (sin, cos) = yaw.sin_cos();
-    (Vec2::new(-sin, cos), Vec2::new(cos, sin))
+    (Vec2::new(cos, -sin), Vec2::new(sin, cos))
 }
 
 fn slide(arena: &Arena, mut p: Vec2, delta: Vec2) -> Vec2 {
@@ -479,6 +444,16 @@ mod tests {
     fn gu_n_test_geometry_and_spawn_stay_separate_from_contract() {
         let drill = Drill::default();
         assert_eq!(drill.hostile_count(), 4);
+        let cells = guntest_map::collision_grid();
+        assert_eq!(cells.len(), 702);
+        assert_eq!(cells.iter().filter(|&&wall| wall).count(), 189);
+        for (i, &wall) in cells.iter().enumerate() {
+            assert_eq!(
+                drill.cell((i % WIDTH) as i32, (i / WIDTH) as i32) == Cell::Wall,
+                wall,
+                "collision tile {i}"
+            );
+        }
         assert_eq!(drill.cell(12, 9), Cell::Wall);
         assert_eq!(drill.cell(10, 1), Cell::Wall);
         assert_eq!(drill.cell(13, 2), Cell::Floor);
@@ -505,7 +480,7 @@ mod tests {
             24,
         );
         assert_eq!(drill.player.position, SPAWN);
-        assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
         assert!(drill.view().roll > 0.13);
         run(
             &mut drill,
@@ -515,7 +490,7 @@ mod tests {
             },
             30,
         );
-        assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
+        assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
         assert!(drill.view().roll < -0.13);
         run(&mut drill, DrillInput::default(), 20);
         assert_eq!(drill.view().x, SPAWN.x);
@@ -529,8 +504,8 @@ mod tests {
         run(
             &mut drill,
             DrillInput {
-                lean: 1.0,
-                strafe: 1.0,
+                lean: -1.0,
+                strafe: -1.0,
                 forward: 1.0,
                 ..DrillInput::default()
             },
@@ -538,7 +513,7 @@ mod tests {
         );
         let view = drill.view();
         assert!(view.x >= 11.0 + EYE_RADIUS);
-        assert!(view.roll < 0.10);
+        assert!(view.roll.abs() < 0.10);
         assert!(drill.player.position.x > 11.0 + BODY_RADIUS);
         assert!(drill.player.position.y > 5.0);
         assert!(disc_clear(
@@ -700,6 +675,10 @@ mod tests {
         );
         assert!((d.view().yaw - before.yaw - 0.24).abs() < 1.0e-6);
         assert!(d.weapon_motion().yaw < 0.);
+        assert!(
+            d.view().x > before.x,
+            "turning right from spawn moves toward +X"
+        );
         for _ in 0..10 {
             d.step(
                 DrillInput {
