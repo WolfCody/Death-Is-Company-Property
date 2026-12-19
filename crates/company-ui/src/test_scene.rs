@@ -79,7 +79,10 @@ impl SceneRenderer {
 
         for face in guntest_map::faces() {
             let [r, g, b, _material] = face.color;
-            view.quad(face.corners, [r, g, b, 1.0].map(|c| (c * 255.0).round() as u8));
+            view.quad(
+                face.corners,
+                [r, g, b, 1.0].map(|c| (c * 255.0).round() as u8),
+            );
         }
         for &(x, y, alive) in targets {
             if !alive
@@ -457,10 +460,17 @@ mod tests {
                 pitch: 0.19,
                 ..camera()
             },
-            Camera { y: 4.1, ..camera() },
+            Camera {
+                x: 8.1,
+                y: 5.0,
+                ..camera()
+            },
         ] {
             render.render(&mut pixels, 160, 96, camera, &[]);
-            assert_ne!(pixels, base);
+            assert!(
+                pixels != base,
+                "pose should alter the projected geometry: {camera:?}"
+            );
         }
     }
 
