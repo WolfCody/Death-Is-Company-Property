@@ -4,11 +4,12 @@ use android_activity::{
     ndk::{hardware_buffer_format::HardwareBufferFormat, native_window::NativeWindow},
     AndroidApp, InputStatus, MainEvent, PollEvent,
 };
+use company_audio::android::Mixer;
 use company_game::drill::{Drill, DrillInput};
 use company_ui::{
     dzek_preview::{DzekPreview, PreviewError},
     hud::{self, Controls, Inspector},
-    test_scene::{Camera, SceneRenderer},
+    test_scene::{Camera, SceneRenderer, Trace},
     viewmodel::{Foreground, Pose},
     Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH,
 };
@@ -23,10 +24,13 @@ struct AppUi {
     controls: Controls,
     drill: Option<Drill>,
     scene: SceneRenderer,
+    audio: Option<Mixer>,
+    audio_failed: bool,
     foreground: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
     targets: Vec<(f32, f32, bool)>,
+    traces: Vec<Trace>,
     pixels: Vec<[u8; 4]>,
     columns: Vec<Option<usize>>,
 }
@@ -170,6 +174,21 @@ impl AppUi {
                 },
                 TICK.as_secs_f32(),
             );
+            let events = drill.take_audio();
+            if !events.is_empty() && !self.audio_failed {
+                if self.audio.is_none() {
+                    match Mixer::new() {
+                        Ok(mixer) => self.audio = Some(mixer),
+                        Err(error) => {
+                            log::warn!("GuNTest audio unavailable: {error}");
+                            self.audio_failed = true;
+                        }
+                    }
+                }
+                if let Some(mixer) = &mut self.audio {
+                    mixer.emit(events.shot, events.reload, events.footsteps);
+                }
+            }
         }
     }
 
@@ -192,18 +211,19 @@ impl AppUi {
             let view = drill.view();
             self.targets.clear();
             self.targets.extend(drill.targets());
+            let camera = Camera {
+                x: view.x,
+                y: view.y,
+                z: view.z,
+                yaw: view.yaw,
+                pitch: view.pitch,
+                roll: view.roll,
+            };
             self.scene.render(
                 &mut self.pixels,
                 hud::WIDTH,
                 hud::HEIGHT,
-                Camera {
-                    x: view.x,
-                    y: view.y,
-                    z: view.z,
-                    yaw: view.yaw,
-                    pitch: view.pitch,
-                    roll: view.roll,
-                },
+                camera,
                 |x, y| {
                     matches!(
                         drill.cell(x, y),
@@ -211,6 +231,21 @@ impl AppUi {
                     )
                 },
                 &self.targets,
+            );
+            self.traces.clear();
+            self.traces.extend(drill.traces().map(|t| Trace {
+                from: t.from,
+                to: t.to,
+                age: t.age,
+                impact: t.impact,
+                struck_target: t.struck_target,
+            }));
+            self.scene.traces(
+                &mut self.pixels,
+                hud::WIDTH,
+                hud::HEIGHT,
+                camera,
+                &self.traces,
             );
             self.foreground.render(
                 &mut self.pixels,
@@ -254,10 +289,13 @@ pub fn run(app: AndroidApp) {
         drill: None,
         controls: Controls::default(),
         scene: SceneRenderer::default(),
+        audio: None,
+        audio_failed: false,
         foreground: Foreground::default(),
         inspect: None,
         dzek: None,
         targets: Vec::with_capacity(4),
+        traces: Vec::with_capacity(4),
         columns: Vec::new(),
         pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
     };
@@ -367,6 +405,8 @@ pub fn run(app: AndroidApp) {
             accumulated = Duration::ZERO;
             if !active_now {
                 next_frame = now;
+                ui.audio = None;
+                ui.audio_failed = false;
             }
         }
         clock = now;

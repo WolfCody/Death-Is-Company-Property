@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 company-game = {path = "../company-game"}
+company-audio = {path = "../company-audio"}
 company-ui = {path = "../company-ui"}
 wolf-engine = {path = "../wolf-engine"}
 android-activity = {version = "0.6", features = ["native-activity"]}
