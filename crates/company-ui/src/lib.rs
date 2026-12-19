@@ -2,8 +2,10 @@
 //! Platform-independent presentation for the corporate terminal and suit HUD.
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 
+pub mod dzek_preview;
 pub mod hud;
 pub mod test_scene;
+pub mod viewmodel;
 
 pub const WIDTH: usize = 360;
 pub const HEIGHT: usize = 240;

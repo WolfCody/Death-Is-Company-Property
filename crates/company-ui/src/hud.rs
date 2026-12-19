@@ -11,6 +11,8 @@ const RIGHT: Rect = super::rect(67, 11, 48, 42);
 const EXIT: Rect = super::rect(241, 11, 60, 39);
 const FIRE: Rect = super::rect(411, 11, 56, 56);
 const RELOAD: Rect = super::rect(411, 165, 56, 39);
+const INSPECT_BACK: Rect = super::rect(399, 11, 68, 39);
+const MODEL: Rect = super::rect(330, 165, 73, 39);
 const MOVE: Rect = super::rect(12, 112, 112, 94);
 const PAD: [f32; 2] = [61.0, 162.0];
 
@@ -23,6 +25,7 @@ enum Role {
     Fire,
     Reload,
     Exit,
+    Model,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +53,7 @@ pub struct Controls {
     look: [f32; 2],
     reload: bool,
     exit: bool,
+    model: bool,
     shot: bool,
 }
 
@@ -72,6 +76,8 @@ impl Controls {
             Role::Fire
         } else if hit(RELOAD, point) {
             Role::Reload
+        } else if hit(MODEL, point) {
+            Role::Model
         } else if hit(EXIT, point) {
             Role::Exit
         } else if hit(MOVE, point) {
@@ -96,6 +102,12 @@ impl Controls {
             if role == Role::Fire {
                 self.shot = true;
             }
+        }
+    }
+
+    pub fn portrait_down(&mut self, id: i32, point: [f32; 2]) {
+        if hit(EXIT, point) {
+            self.down(id, point);
         }
     }
 
@@ -127,6 +139,9 @@ impl Controls {
                 if t.role == Role::Exit && hit(EXIT, point) {
                     self.exit = true;
                 }
+                if t.role == Role::Model && hit(MODEL, point) {
+                    self.model = true;
+                }
             }
         }
     }
@@ -136,6 +151,10 @@ impl Controls {
     }
     pub fn take_exit(&mut self) -> bool {
         std::mem::take(&mut self.exit)
+    }
+
+    pub fn take_model(&mut self) -> bool {
+        std::mem::take(&mut self.model)
     }
 
     fn held(&self, role: Role) -> bool {
@@ -216,6 +235,7 @@ pub fn overlay(pixels: &mut [Color], controls: &Controls, data: Readout) {
         (FIRE, Role::Fire, "FIRE", AMBER),
         (RELOAD, Role::Reload, "LOAD", WHITE),
         (EXIT, Role::Exit, "EXIT", MUTED),
+        (MODEL, Role::Model, "DZEK", TEAL),
     ] {
         let down = controls.held(role);
         hud.dim(
@@ -299,9 +319,113 @@ pub fn rotate_notice(pixels: &mut [Color]) {
     h.text(EXIT.x + 14, EXIT.y + 15, "EXIT", MUTED);
 }
 
+/// Operator inspection is a terminal display, not a simulation camera.
+pub struct Inspector {
+    pub yaw: f32,
+    touch: Option<(i32, f32, bool)>,
+}
+impl Default for Inspector {
+    fn default() -> Self {
+        Self {
+            yaw: -0.22,
+            touch: None,
+        }
+    }
+}
+impl Inspector {
+    pub fn down(&mut self, id: i32, p: [f32; 2]) {
+        if self.touch.is_none()
+            && (0.0..WIDTH as f32).contains(&p[0])
+            && (0.0..HEIGHT as f32).contains(&p[1])
+        {
+            self.touch = Some((id, p[0], hit(INSPECT_BACK, p)));
+        }
+    }
+    pub fn moved(&mut self, id: i32, p: [f32; 2]) {
+        if let Some((owner, x, back)) = &mut self.touch {
+            if *owner == id && !*back && p[0].is_finite() {
+                self.yaw = (self.yaw + (p[0] - *x).clamp(-120., 120.) * 0.013)
+                    .rem_euclid(std::f32::consts::TAU);
+                *x = p[0];
+            }
+        }
+    }
+    pub fn up(&mut self, id: i32, p: [f32; 2]) -> bool {
+        if self.touch.is_some_and(|t| t.0 == id) {
+            return self
+                .touch
+                .take()
+                .is_some_and(|t| t.2 && hit(INSPECT_BACK, p));
+        }
+        false
+    }
+    pub fn cancel(&mut self) {
+        self.touch = None;
+    }
+}
+
+pub fn inspection_overlay(pixels: &mut [Color], loaded: bool) {
+    let Some(pixels) = pixels.get_mut(..WIDTH * HEIGHT) else {
+        return;
+    };
+    let mut h = Paint(pixels);
+    h.dim(super::rect(12, 11, 207, 39), [13, 19, 22, 255], 225);
+    h.text(20, 18, "CREW ASSET  //  DZEK", TEAL);
+    h.text(20, 32, "MODEL INSPECTION", WHITE);
+    h.dim(INSPECT_BACK, [13, 19, 22, 255], 235);
+    h.fill(
+        super::rect(INSPECT_BACK.x, INSPECT_BACK.y, INSPECT_BACK.w, 1),
+        AMBER,
+    );
+    h.text(INSPECT_BACK.x + 18, INSPECT_BACK.y + 15, "BACK", WHITE);
+    h.text(
+        14,
+        193,
+        if loaded {
+            "SWIPE TO ROTATE"
+        } else {
+            "MODEL UNAVAILABLE"
+        },
+        if loaded { MUTED } else { RED },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portrait_gate_only_captures_the_visible_exit() {
+        let mut h = Controls::default();
+        h.portrait_down(1, [430., 28.]);
+        h.up(1, [430., 28.]);
+        assert!(!h.take_input().fire);
+        h.portrait_down(1, [340., 175.]);
+        h.up(1, [340., 175.]);
+        assert!(!h.take_model());
+        h.portrait_down(1, [270., 29.]);
+        h.up(1, [270., 29.]);
+        assert!(h.take_exit());
+    }
+
+    #[test]
+    fn inspector_capture_rotates_without_triggering_back_or_leaking_input() {
+        let mut h = Controls::default();
+        h.down(6, [350., 180.]);
+        h.up(6, [350., 180.]);
+        assert!(h.take_model());
+        assert!(!h.take_model());
+        let mut i = Inspector::default();
+        let a = i.yaw;
+        i.down(4, [200., 100.]);
+        i.moved(4, [240., 100.]);
+        assert_ne!(i.yaw, a);
+        assert!(!i.up(4, [432., 32.]));
+        i.down(5, [432., 32.]);
+        i.cancel();
+        assert!(!i.up(5, [432., 32.]));
+        i.down(5, [432., 32.]);
+        assert!(i.up(5, [432., 32.]));
+    }
     #[test]
     fn four_fingers_capture_and_input_does_not_stick() {
         let mut h = Controls::default();

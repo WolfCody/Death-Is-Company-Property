@@ -90,11 +90,11 @@ impl SceneRenderer {
                 let shade = ((x ^ y) & 1) as u8 * 6;
                 view.quad(
                     corners.map(|[x, y]| [x, y, 0.]),
-                    [49 + shade, 53 + shade, 54 + shade, 255],
+                    fixture_light([49 + shade, 53 + shade, 54 + shade, 255], x, y),
                 );
                 view.quad(
                     corners.map(|[x, y]| [x, y, CEILING]),
-                    [31 + shade, 36 + shade, 42 + shade, 255],
+                    fixture_light([31 + shade, 36 + shade, 42 + shade, 255], x, y),
                 );
                 for (side, (dx, dy)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
                     if x + dx < 0
@@ -105,7 +105,7 @@ impl SceneRenderer {
                     {
                         let a = corners[side];
                         let b = corners[(side + 1) % 4];
-                        view.bulkhead(a, b, color_for_wall(x, y, side));
+                        view.bulkhead(a, b, fixture_light(color_for_wall(x, y, side), x, y));
                     }
                 }
 
@@ -171,6 +171,23 @@ impl SceneRenderer {
             );
         }
     }
+}
+
+// Static bounce from the visible utility fixtures. Original Company colors
+// and geometry; no texture or lighting data from the Dungeon renderer.
+fn fixture_light(mut base: Color, x: i32, y: i32) -> Color {
+    let lane = [4i32, 13, 22]
+        .into_iter()
+        .map(|c| (x - c).abs())
+        .min()
+        .unwrap_or(8);
+    let line = (y + 2).div_euclid(4) * 4;
+    let falloff = (9 - (lane * lane + (y - line) * (y - line))).max(0) as u8;
+    let tint = if line % 8 == 0 { [3, 1, 0] } else { [0, 2, 3] };
+    for i in 0..3 {
+        base[i] = base[i].saturating_add(falloff * tint[i]);
+    }
+    base
 }
 
 fn color_for_wall(x: i32, y: i32, side: usize) -> Color {
@@ -244,7 +261,11 @@ impl<'a> Raster<'a> {
         for (z, cap, color) in [
             (0., 0.21, [32, 39, 45, 255]),
             (0.21, 0.29, [157, 106, 51, 255]),
-            (0.29, 2.88, paint),
+            (0.29, 0.41, [51, 58, 61, 255]),
+            (0.41, 2.44, paint),
+            (2.44, 2.49, [50, 60, 63, 255]),
+            (2.49, 2.86, paint),
+            (2.86, 2.88, [45, 53, 58, 255]),
             (2.88, 2.96, [41, 48, 53, 255]),
             (2.96, CEILING, paint),
         ] {
