@@ -33,18 +33,9 @@ pub struct Camera {
     pub roll: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Trace {
-    pub from: [f32; 3],
-    pub to: [f32; 3],
-    pub age: f32,
-    pub impact: bool,
-    pub struck_target: bool,
-}
-
-fn lerp(a: V3, b: V3, t: f32) -> V3 {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
+#[path = "guntest_trace.rs"]
+mod guntest_trace;
+pub use guntest_trace::Trace;
 
 #[derive(Default)]
 pub struct SceneRenderer {
@@ -237,50 +228,8 @@ impl SceneRenderer {
             return;
         };
         let mut raster = Raster::new(pixels, &mut self.depth, width, height, camera);
-        for trace in shots {
-            if !trace
-                .from
-                .into_iter()
-                .chain(trace.to)
-                .chain([trace.age])
-                .all(f32::is_finite)
-                || !(0.0..0.18).contains(&trace.age)
-            {
-                continue;
-            }
-            let t = (trace.age / 0.062).clamp(0.0, 1.0);
-            let from = lerp(trace.from, trace.to, (t - 0.48).max(0.0));
-            let to = lerp(trace.from, trace.to, t.max(0.12));
-            let a = ((1.0 - trace.age / 0.15).clamp(0.0, 1.0)) * 0.9;
-            raster.streak(from, to, a);
-            if trace.impact && trace.age >= 0.037 {
-                let falloff = (1.0 - (trace.age - 0.037) / 0.143).clamp(0.0, 1.0);
-                let stop = lerp(trace.from, trace.to, 0.985);
-                let center = raster.view(stop);
-                if center[2] > NEAR {
-                    let projected = raster.project(center);
-                    let c = if trace.struck_target {
-                        [125, 211, 205]
-                    } else {
-                        [255, 163, 68]
-                    };
-                    raster.glow(projected, 3.5 * falloff + 1.0, c, falloff * 0.70);
-                    for i in 0..5 {
-                        let ang = 1.7 * i as f32;
-                        let radius = 2.0 + (1.0 - falloff) * (6.0 + i as f32);
-                        raster.glow(
-                            [
-                                projected[0] + ang.cos() * radius,
-                                projected[1] + ang.sin() * radius,
-                                projected[2],
-                            ],
-                            1.25,
-                            c,
-                            falloff * 0.56,
-                        );
-                    }
-                }
-            }
+        for trace in shots.iter().take(4) {
+            trace.visual_triangles(|points, color| raster.polygon(points, color));
         }
     }
 }
@@ -369,52 +318,6 @@ impl<'a> Raster<'a> {
             self.height as f32 * 0.5 - self.focal * y * inv,
             inv,
         ]
-    }
-
-    fn streak(&mut self, from: V3, to: V3, alpha: f32) {
-        let mut a = self.view(from);
-        let mut b = self.view(to);
-        if a[2] < NEAR && b[2] < NEAR {
-            return;
-        }
-        if a[2] < NEAR {
-            a = lerp(a, b, (NEAR - a[2]) / (b[2] - a[2]));
-        }
-        if b[2] < NEAR {
-            b = lerp(b, a, (NEAR - b[2]) / (a[2] - b[2]));
-        }
-        let a = self.project(a);
-        let b = self.project(b);
-        let steps = ((b[0] - a[0]).abs().max((b[1] - a[1]).abs())).clamp(1.0, 280.0) as usize;
-        for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            let p = lerp(a, b, t);
-            self.glow(p, 2.2, [240, 126, 41], alpha * 0.36);
-            self.glow(p, 1.0, [255, 225, 148], alpha * 0.76);
-        }
-    }
-
-    fn glow(&mut self, [x, y, z]: V3, radius: f32, rgb: [u8; 3], alpha: f32) {
-        if alpha <= 0.0 || !x.is_finite() || !y.is_finite() {
-            return;
-        }
-        let x0 = (x - radius).floor().clamp(0.0, self.width as f32) as usize;
-        let y0 = (y - radius).floor().clamp(0.0, self.height as f32) as usize;
-        let x1 = (x + radius).ceil().clamp(0.0, self.width as f32) as usize;
-        let y1 = (y + radius).ceil().clamp(0.0, self.height as f32) as usize;
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let i = yy * self.width + xx;
-                if z + 0.00045 < self.depth[i] {
-                    continue;
-                }
-                let d = (x - xx as f32 - 0.5).hypot(y - yy as f32 - 0.5);
-                let a = (1.0 - d / radius).max(0.0) * alpha;
-                for (v, c) in self.pixels[i][..3].iter_mut().zip(rgb) {
-                    *v = (f32::from(*v) + (f32::from(c) - f32::from(*v)) * a) as u8;
-                }
-            }
-        }
     }
 
     fn cuboid(&mut self, [x, y, z]: V3, [u, v, h]: V3, color: Color) {
@@ -569,22 +472,22 @@ mod tests {
     #[test]
     fn tracer_respects_world_depth_and_is_visible_in_front_of_cover() {
         let mut renderer = SceneRenderer::default();
-        let mut frame = vec![VOID; 160 * 96];
+        let mut frame = vec![VOID; 480 * 216];
         let view = camera();
-        renderer.render(&mut frame, 160, 96, view, &[]);
+        renderer.render(&mut frame, 480, 216, view, &[]);
         let original = frame.clone();
         let mut trace = Trace {
             from: [11.1, 4.25, 1.3],
             to: [13.0, 4.7, 1.4],
-            age: 0.06,
+            age: 0.016,
             impact: false,
             struck_target: false,
         };
-        renderer.traces(&mut frame, 160, 96, view, &[trace]);
+        renderer.traces(&mut frame, 480, 216, view, &[trace]);
         assert_eq!(frame, original);
         trace.from = [8.4, 4.25, 1.3];
         trace.to = [9.9, 4.7, 1.4];
-        renderer.traces(&mut frame, 160, 96, view, &[trace]);
+        renderer.traces(&mut frame, 480, 216, view, &[trace]);
         assert_ne!(frame, original);
     }
 

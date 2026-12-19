@@ -90,7 +90,7 @@ fn dynamic_vertices(
     traces: &[Trace],
     view: [V3; 4],
     scale: [f32; 2],
-) -> i32 {
+) {
     out.clear();
     for (id, pose) in fighters.iter().take(4).copied().enumerate() {
         // Cull before expanding the articulated rig and 1,704 rifle faces.
@@ -119,20 +119,12 @@ fn dynamic_vertices(
             push(out, p, [r, g, b, a]);
         });
     }
-    let triangles = out.len() as i32;
-    for t in traces.iter().take(128) {
-        if !(0.0..0.15).contains(&t.age) || !t.from.into_iter().chain(t.to).all(f32::is_finite) {
-            continue;
-        }
-        let front = (t.age / 0.062).clamp(0.12, 1.);
-        let back = (front - 0.48).max(0.);
-        let a = (1. - t.age / 0.15) * 0.95;
-        for p in [back, front] {
-            let [x, y, z] = std::array::from_fn(|i| t.from[i] + (t.to[i] - t.from[i]) * p);
-            out.push([x, y, z, 0., 0., 1., a, a * 0.58, a * 0.21, 0.641]);
-        }
+    for trace in traces.iter().take(4) {
+        trace.visual_triangles(|p, c| {
+            let [r, g, b, _] = c.map(|v| v as f32 / 255.);
+            push(out, p, [r, g, b, 0.641]);
+        });
     }
-    triangles
 }
 
 fn basis(c: Camera) -> [V3; 4] {
@@ -488,7 +480,7 @@ impl ArenaGpu {
         let view = basis(camera);
         let fy = 1.376_381_9;
         let scale = [fy * h as f32 / w as f32, fy];
-        let triangles = dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
+        dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
         // Programs, attachments and vertex buffers created and validated above;
         // no foreign pointer is retained and counts refer to current uploads.
         unsafe {
@@ -517,8 +509,7 @@ impl ArenaGpu {
                 gl::glBindVertexArray(self.vao[1]);
                 gl::glBindBuffer(gl::ARRAY, self.vbo[1]);
                 upload(&self.dynamic, gl::STREAM);
-                gl::glDrawArrays(gl::TRI, 0, triangles);
-                gl::glDrawArrays(gl::LINES, triangles, self.dynamic.len() as i32 - triangles);
+                gl::glDrawArrays(gl::TRI, 0, self.dynamic.len() as i32);
             }
         }
         self.rifle.draw(foreground, view, scale);

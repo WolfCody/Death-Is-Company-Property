@@ -19,7 +19,6 @@ pub const DEPTH_ATTACH: u32 = 0x8D00;
 pub const DEPTH24: u32 = 0x81A6;
 pub const COMPLETE: u32 = 0x8CD5;
 pub const TRI: u32 = 4;
-pub const LINES: u32 = 1;
 pub const COLOR: u32 = 0x4000;
 pub const DEPTH: u32 = 0x0100;
 pub const DEPTH_TEST: u32 = 0x0B71;
