@@ -125,7 +125,10 @@ impl AppUi {
         landscape: bool,
     ) {
         if self.is_drill() {
-            let point = viewport.map_or([f32::NAN; 2], |v| v.local_xy(x, y));
+            let point = viewport.map_or([f32::NAN; 2], |v| {
+                self.controls.set_look_scale(v.scale);
+                v.local_xy(x, y)
+            });
             if let Some(inspect) = &mut self.inspect {
                 if down {
                     inspect.down(id, point);

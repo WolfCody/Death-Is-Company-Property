@@ -204,6 +204,11 @@ impl Controls {
     }
 
     pub fn up(&mut self, id: i32, point: [f32; 2]) {
+        // A loaded device can coalesce move events. Finish a look gesture at
+        // its actual release coordinate, without adding already-seen deltas.
+        if self.fingers.iter().flatten().any(|t| t.id == id && t.role == Role::Look) {
+            self.moved(id, point);
+        }
         if self.med_open {
             if self.med_touch.is_some_and(|(finger, _)| finger == id) {
                 let (_, start) = self.med_touch.take().unwrap_or((id, point));
@@ -1066,6 +1071,21 @@ mod tests {
         let i = h.take_input();
         assert!(!i.fire && i.forward == 0. && i.strafe == 0.);
     }
+    #[test]
+    fn look_keeps_the_release_sample_when_moves_are_coalesced() {
+        let mut h = Controls::default();
+        h.set_look_scale(3.);
+        h.down(1, [265., 74.]);
+        h.moved(1, [275., 74.]);
+        assert!((h.take_input().look_x - 0.12).abs() < 1e-6);
+        h.up(1, [305., 74.]);
+        assert!((h.take_input().look_x - 0.36).abs() < 1e-6);
+        assert_eq!(h.take_input().look_x, 0.);
+        h.down(2, [265., 74.]);
+        h.up(2, [305., 74.]);
+        assert!((h.take_input().look_x - 0.48).abs() < 1e-6);
+    }
+
     #[test]
     fn tap_edges_are_delivered_once_and_release_outside_does_not_reload() {
         let mut h = Controls::default();
