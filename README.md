@@ -24,7 +24,7 @@ cargo run -p company-game
 ```sh
 rustup target add aarch64-linux-android
 cargo install cargo-apk
-cargo apk build --package company-android --target aarch64-linux-android --release
+cargo apk build --package company-android --target aarch64-linux-android
 ```
 
 **Milestone status:** Android opens the interactive preflight terminal, not a playable 3D shift. The station renderer, camera and combat controls are not connected yet.
