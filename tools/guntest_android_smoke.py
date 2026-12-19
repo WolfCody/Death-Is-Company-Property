@@ -16,7 +16,7 @@ def adb(*args):
 
 def wait_log(pattern, start=0):
     for _ in range(60):
-        logs = adb("logcat", "-d", "-s", "CompanyProperty:W").decode(errors="replace")
+        logs = adb("logcat", "-d", "-s", "CompanyProperty:V", "RustStdoutStderr:V", "AndroidRuntime:E").decode(errors="replace")
         hits = re.findall(pattern, logs[start:])
         if hits:
             return (hits[-1], len(logs))

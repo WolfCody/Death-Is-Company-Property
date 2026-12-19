@@ -377,7 +377,13 @@ impl AppUi {
 
 #[cfg(target_os = "android")]
 pub fn run(app: AndroidApp) {
-    android_logger::init_once(android_logger::Config::default().with_tag("CompanyProperty"));
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("CompanyProperty")
+            .with_max_level(log::LevelFilter::Warn),
+    );
+    #[cfg(feature = "device-smoke")]
+    log::warn!("COMPANY_SMOKE native startup");
     let mut ui = AppUi::new();
     let preferences_dir = app.internal_data_path();
     if let Some(dir) = &preferences_dir {
