@@ -16,7 +16,7 @@ def adb(*args):
 
 def wait_log(pattern, start=0):
     for _ in range(60):
-        logs = adb("logcat", "-d", "-s", "CompanyProperty:W").decode(errors="replace")
+        logs = adb("logcat", "-d", "-s", "CompanyProperty:V", "RustStdoutStderr:V", "AndroidRuntime:E").decode(errors="replace")
         hits = re.findall(pattern, logs[start:])
         if hits:
             return (hits[-1], len(logs))
@@ -45,8 +45,19 @@ def on_panel(panel, start=0):
     return wait_log(view_pat + " " + panel, start)
 
 
+wait_log("Company: OpenGL ES 3 active")
 terminal, cursor = on_panel("Terminal")
 screen("01-terminal")
+tap(285, 150, terminal)
+settings, cursor = on_panel("Settings", cursor)
+screen("01-settings")
+tap(80, 65, settings)  # mute effects in this QA run
+adb("shell", "input", "keyevent", "4")
+terminal, cursor = on_panel("Terminal", cursor)
+tap(105, 150, terminal)
+quick, cursor = on_panel("Drill", cursor)
+tap(384, 199, quick)
+terminal, cursor = on_panel("Terminal", cursor)
 tap(180, 203, terminal)
 briefing, cursor = on_panel("Briefing", cursor)
 tap(236, 203, briefing)

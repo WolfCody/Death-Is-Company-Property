@@ -4,7 +4,7 @@ use company_ui::{Screen, SuitReadout, Terminal, Viewport, HEIGHT, WIDTH};
 #[test]
 fn touch_flow_ignores_other_fingers_and_canceled_releases() {
     let mut ui = Terminal::default();
-    assert!(!ui.touch_down(5, Some((30, 150))));
+    assert!(!ui.touch_down(5, Some((30, 128))));
     assert!(ui.touch_down(5, Some((30, 200))));
     assert!(!ui.touch_down(8, Some((40, 200))));
     assert!(!ui.touch_up(8, Some((30, 200))));

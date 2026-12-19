@@ -17,6 +17,9 @@ all = "warn"
 [profile.dev]
 opt-level = 1
 
+[profile.dev.package.company-ui]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

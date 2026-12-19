@@ -6,11 +6,13 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 216;
+// Dungeon GuNTest takes physical screen pixels, not the internal HUD grid.
+const LOOK_RADIANS_PER_PIXEL: f32 = 0.004;
 const LEFT: Rect = super::rect(87, 14, 36, 38);
 const RIGHT: Rect = super::rect(126, 14, 36, 38);
 const EXIT: Rect = super::rect(359, 187, 50, 25);
 const FIRE: Rect = super::rect(415, 8, 54, 54);
-const ADS: Rect = super::rect(350, 105, 49, 25);
+const ADS: Rect = super::rect(347, 101, 65, 35);
 const LIGHT: Rect = super::rect(423, 70, 49, 27);
 const PHOTO: Rect = super::rect(216, 189, 48, 25);
 const RELOAD: Rect = super::rect(365, 6, 46, 29);
@@ -63,7 +65,9 @@ struct Touch {
 pub struct Input {
     pub forward: f32,
     pub strafe: f32,
+    /// Yaw change in radians, before applying the look preference or ADS.
     pub look_x: f32,
+    /// Pitch change in radians; swiping upward is positive.
     pub look_y: f32,
     pub lean: f32,
     pub fire: bool,
@@ -79,6 +83,7 @@ pub struct Input {
 pub struct Controls {
     fingers: [Option<Touch>; 7],
     look: [f32; 2],
+    look_scale: Option<f32>,
     reload: bool,
     exit: bool,
     model: bool,
@@ -172,16 +177,27 @@ impl Controls {
         }
     }
 
+    /// Set physical framebuffer pixels per logical HUD unit. Touch hit tests
+    /// remain in the existing logical coordinate system.
+    pub fn set_look_scale(&mut self, viewport_scale: f32) {
+        self.look_scale =
+            (viewport_scale.is_finite() && viewport_scale > 0.).then_some(viewport_scale);
+    }
+
     pub fn moved(&mut self, id: i32, point: [f32; 2]) {
         if !point.into_iter().all(f32::is_finite) {
             return;
         }
         if let Some(t) = self.fingers.iter_mut().flatten().find(|t| t.id == id) {
             if t.role == Role::Look {
-                self.look[0] = (self.look[0] + (point[0] - t.point[0]).clamp(-120., 120.) * 0.005)
-                    .clamp(-0.8, 0.8);
-                self.look[1] = (self.look[1] - (point[1] - t.point[1]).clamp(-120., 120.) * 0.005)
-                    .clamp(-0.8, 0.8);
+                let radians = self.look_scale.unwrap_or(1.) * LOOK_RADIANS_PER_PIXEL;
+                let next = [
+                    self.look[0] + (point[0] - t.point[0]) * radians,
+                    self.look[1] - (point[1] - t.point[1]) * radians,
+                ];
+                if next.into_iter().all(f32::is_finite) {
+                    self.look = next;
+                }
             }
             t.point = point;
         }
@@ -400,11 +416,11 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
         hud.fill(super::rect(185, 42, width, 2), AMBER);
     }
     for (r, role, label, accent) in [
-        (LEFT, Role::Left, "< L", TEAL),
-        (RIGHT, Role::Right, "R >", TEAL),
+        (LEFT, Role::Left, "<", TEAL),
+        (RIGHT, Role::Right, ">", TEAL),
         (FIRE, Role::Fire, "FIRE", AMBER),
         (RELOAD, Role::Reload, "LOAD", WHITE),
-        (ADS, Role::Ads, "ADS", TEAL),
+        (ADS, Role::Ads, "AIM", TEAL),
         (LIGHT, Role::Light, "LIGHT", AMBER),
         (EXIT, Role::Exit, "MENU", MUTED),
         (MODEL, Role::Model, "DZEK", TEAL),
@@ -437,6 +453,36 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
                 accent,
                 if down { 240 } else { 105 },
             );
+        }
+        if matches!(role, Role::Left | Role::Right) {
+            hud.text(
+                r.x + r.w / 2 - 4,
+                r.y + 8,
+                label,
+                if down { plate } else { accent },
+            );
+            hud.text(
+                r.x + (r.w - 32) / 2,
+                r.y + 22,
+                "LEAN",
+                if down { plate } else { accent },
+            );
+            continue;
+        }
+        if role == Role::Ads {
+            let [cx, cy] = [(r.x + 12) as f32, (r.y + r.h / 2) as f32];
+            hud.ring([cx, cy], 6., 1.2, if down { plate } else { accent }, 255);
+            hud.fill(
+                super::rect(cx as usize - 1, cy as usize - 1, 2, 2),
+                if down { plate } else { accent },
+            );
+            hud.text(
+                r.x + 24,
+                r.y + (r.h - 8) / 2,
+                "AIM",
+                if down { plate } else { accent },
+            );
+            continue;
         }
         hud.text(
             r.x + (r.w - label.len() * 8) / 2,
@@ -717,6 +763,9 @@ impl Paint<'_> {
                 for i in 0..3 {
                     p[i] = ((u16::from(p[i]) * (255 - a) + u16::from(c[i]) * a) / 255) as u8;
                 }
+                // Transparent GPU HUD canvas uses premultiplied alpha. The
+                // same formula preserves alpha 255 on the software path.
+                p[3] = (a + u16::from(p[3]) * (255 - a) / 255) as u8;
             }
         }
     }
@@ -743,6 +792,26 @@ impl Paint<'_> {
             }
         }
     }
+}
+
+/// Minimal live feedback so phone testers can distinguish render rate from its cap.
+pub fn frame_counter(pixels: &mut [Color], fps: u16, gpu: bool) {
+    let Some(pixels) = pixels.get_mut(..WIDTH * HEIGHT) else {
+        return;
+    };
+    let mut hud = Paint(pixels);
+    let marker = if gpu { "GPU" } else { "CPU" };
+    let label = if fps == 0 {
+        marker.to_string()
+    } else {
+        format!("{marker} {fps} FPS")
+    };
+    hud.dim(
+        super::rect(10, 65, label.len() * 8 + 6, 13),
+        [13, 19, 22, 255],
+        116,
+    );
+    hud.text(13, 67, &label, if gpu { TEAL } else { AMBER });
 }
 
 pub fn rotate_notice(pixels: &mut [Color]) {
@@ -947,6 +1016,31 @@ mod tests {
         i.down(5, [432., 32.]);
         assert!(i.up(5, [432., 32.]));
     }
+    #[test]
+    fn dungeon_look_uses_raw_pixels_without_event_or_accumulator_clamps() {
+        let sample = |scale, points: &[[f32; 2]]| {
+            let mut h = Controls::default();
+            h.set_look_scale(scale);
+            h.down(4, [300., 100.]);
+            for &point in points {
+                h.moved(4, point);
+            }
+            let input = h.take_input();
+            let empty = h.take_input();
+            assert_eq!((empty.look_x, empty.look_y), (0., 0.));
+            [input.look_x, input.look_y]
+        };
+        for actual in [
+            sample(2., &[[450., 70.]]),
+            sample(2., &[[301., 99.], [365., 95.], [450., 70.]]),
+            sample(3., &[[400., 80.]]),
+        ] {
+            assert!((actual[0] - 1.2).abs() < 0.000_01, "{actual:?}");
+            assert!((actual[1] - 0.24).abs() < 0.000_01, "{actual:?}");
+        }
+        assert_eq!(sample(f32::NAN, &[[301., 101.]]), [0.004, -0.004]);
+    }
+
     #[test]
     fn four_fingers_capture_and_input_does_not_stick() {
         let mut h = Controls::default();

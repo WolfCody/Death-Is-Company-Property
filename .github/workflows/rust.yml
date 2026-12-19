@@ -71,7 +71,7 @@ jobs:
           targets: x86_64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35 platform-tools emulator system-images;android-35;google_apis;x86_64'
+          packages: 'platforms;android-35 platform-tools emulator system-images;android-35;default;x86_64'
           accept-android-sdk-licenses: true
           cmdline-tools-version: 12266719
       - name: Build native x86_64 QA APK
@@ -83,10 +83,31 @@ jobs:
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-          echo no | avdmanager create avd --name company-smoke --package 'system-images;android-35;google_apis;x86_64' --device pixel_6 --force
+          export ANDROID_USER_HOME="$RUNNER_TEMP/company-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          location="$ANDROID_AVD_HOME/company-smoke.avd"
+          echo no | avdmanager create avd --name company-smoke --path "$location" --package 'system-images;android-35;default;x86_64' --device pixel_6 --force
+          test -s "$location/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$location" > "$ANDROID_AVD_HOME/company-smoke.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx company-smoke
           "$ANDROID_HOME/emulator/emulator" -avd company-smoke -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
-          timeout 300 adb wait-for-device
+          emulator_pid=$!
+          mkdir -p smoke
+          collect() {
+            timeout 12 adb logcat -b all -d > smoke/logcat.txt 2>&1 || true
+            timeout 8 adb exec-out screencap -p > smoke/end.png 2>/dev/null || true
+            timeout 8 adb shell dumpsys activity activities > smoke/activities.txt 2>&1 || true
+            cp /tmp/emulator.log smoke/emulator.log || true
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap collect EXIT
+          export emulator_pid
+          timeout 300 bash -c 'until adb get-state 2>/dev/null | grep -qx device; do kill -0 "$emulator_pid" 2>/dev/null || { cat /tmp/emulator.log; exit 1; }; sleep 2; done'
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell settings put global device_provisioned 1
+          adb shell settings put secure user_setup_complete 1
+          adb shell wm dismiss-keyguard || true
           adb shell input keyevent 82
           adb shell wm size 720x1600
           adb shell wm density 260
@@ -95,14 +116,15 @@ jobs:
           test -f "$file"
           adb install "$file"
           adb logcat -c
-          adb shell am start -W -n "$app/android.app.NativeActivity"
+          adb shell am force-stop "$app"
+          adb shell am start --user 0 -W -n "$app/android.app.NativeActivity"
           python3 tools/guntest_android_smoke.py
       - name: Upload smoke screenshots and device log
         if: always()
         run: |
           mkdir -p smoke
           cp /tmp/emulator.log smoke/ 2>/dev/null || true
-          timeout 12 adb logcat -d > smoke/logcat.txt || true
+          test -s smoke/logcat.txt || timeout 12 adb logcat -b all -d > smoke/logcat.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

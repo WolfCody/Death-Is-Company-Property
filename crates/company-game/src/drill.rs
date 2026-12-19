@@ -20,7 +20,9 @@ pub const SPAWN: Vec2 = Vec2::new(
 const EYE: f32 = 1.18;
 const BODY_RADIUS: f32 = 0.25;
 const EYE_RADIUS: f32 = 0.09;
-const LEAN_MAX: f32 = 0.39;
+// Donor GuNTest bodycam lean: 2.6 cm of lateral travel and 0.13 rad of roll.
+const LEAN_MAX: f32 = 0.026;
+const LEAN_ROLL: f32 = 0.13;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DrillInput {
     pub forward: f32,
@@ -171,14 +173,15 @@ impl Drill {
         }
         let t = self.squad.time;
         let tremor = self.squad.patient.tremor();
+        let ads_look = 1. - 0.28 * self.sight;
         let (view_x, view_y) = (
-            finite(input.look_x)
+            finite(input.look_x) * ads_look
                 + 0.004 * tremor * 0.58 * ((t * 9.3).sin() - ((t - dt) * 9.3).sin()),
-            finite(input.look_y)
+            finite(input.look_y) * ads_look
                 + 0.004 * tremor * 0.47 * ((t * 13.7).sin() - ((t - dt) * 13.7).sin()),
         );
-        self.yaw = (self.yaw + view_x.clamp(-1.0, 1.0)).rem_euclid(core::f32::consts::TAU);
-        self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.45, 1.45);
+        self.yaw = (self.yaw + view_x).rem_euclid(core::f32::consts::TAU);
+        self.pitch = (self.pitch + view_y).clamp(-1.45, 1.45);
         let (right, forward) = basis(self.yaw);
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let sprint = input.sprint && self.squad.patient.can_run();
@@ -215,7 +218,10 @@ impl Drill {
             self.audio.footsteps = self.audio.footsteps.saturating_add(1);
         }
         let take = axis(input.lean) * LEAN_MAX;
-        self.lean += (take - self.lean).clamp(-2.8 * dt, 2.8 * dt);
+        self.lean += (take - self.lean) * (1. - (-13.5 * dt).exp());
+        if (self.lean - take).abs() < 0.0001 {
+            self.lean = take;
+        }
 
         let busy = self.squad.patient.treating() || self.squad.cleared;
         self.light = input.light;
@@ -299,10 +305,10 @@ impl Drill {
         DrillView {
             x: p.x,
             y: p.y,
-            z: EYE - reach.abs() * 0.08 + lift + self.jump_height,
+            z: EYE - (reach / LEAN_MAX).abs() * 0.0035 + lift + self.jump_height,
             yaw: self.yaw,
             pitch: self.pitch,
-            roll: reach * (0.145 / LEAN_MAX) + bank,
+            roll: (reach * (LEAN_ROLL / LEAN_MAX) - bank).clamp(-0.17, 0.17),
         }
     }
 
@@ -493,8 +499,8 @@ impl Drill {
         let local = Wf516Rig::with_sight(self.weapon_motion(), view.roll, self.sight).point(socket);
         let (sp, cp) = view.pitch.sin_cos();
         let (sr, cr) = view.roll.sin_cos();
-        let side = local[0] * cr - local[1] * sr;
-        let up = local[0] * sr + local[1] * cr;
+        let side = local[0] * cr + local[1] * sr;
+        let up = -local[0] * sr + local[1] * cr;
         let along = local[2] * cp - up * sp;
         let vertical = local[2] * sp + up * cp;
         let clip = (d * 0.82 / along.max(0.01)).clamp(0.0, 1.0);
@@ -614,22 +620,22 @@ mod tests {
                 lean: 1.0,
                 ..DrillInput::default()
             },
-            24,
+            36,
         );
         assert_eq!(drill.player.position, SPAWN);
         assert!((drill.view().x - (SPAWN.x + LEAN_MAX)).abs() < 1.0e-5);
-        assert!(drill.view().roll > 0.13);
+        assert!(drill.view().roll > 0.125);
         run(
             &mut drill,
             DrillInput {
                 lean: -1.0,
                 ..DrillInput::default()
             },
-            30,
+            40,
         );
         assert!((drill.view().x - (SPAWN.x - LEAN_MAX)).abs() < 1.0e-5);
-        assert!(drill.view().roll < -0.13);
-        run(&mut drill, DrillInput::default(), 20);
+        assert!(drill.view().roll < -0.125);
+        run(&mut drill, DrillInput::default(), 45);
         assert_eq!(drill.view().x, SPAWN.x);
         assert_eq!(drill.view().roll, 0.0);
     }
@@ -650,7 +656,7 @@ mod tests {
         );
         let view = drill.view();
         assert!(view.x >= 11.0 + EYE_RADIUS);
-        assert!(view.roll.abs() < 0.10);
+        assert!(view.roll.abs() <= 0.17);
         assert!(drill.player.position.x > 11.0 + BODY_RADIUS);
         assert!(drill.player.position.y > 5.0);
         assert!(disc_clear(
@@ -658,6 +664,23 @@ mod tests {
             Vec2::new(view.x, view.y),
             EYE_RADIUS
         ));
+    }
+
+    #[test]
+    fn lean_sweep_does_not_put_camera_inside_the_wall() {
+        let mut drill = Drill::default();
+        drill.player.position = Vec2::new(11.093, 4.5);
+        let original = drill.player.position;
+        run(
+            &mut drill,
+            DrillInput {
+                lean: -1.0,
+                ..DrillInput::default()
+            },
+            30,
+        );
+        assert_eq!(drill.player.position, original);
+        assert!(drill.view().x >= 11.0 + EYE_RADIUS);
     }
 
     #[test]

@@ -1,6 +1,12 @@
 //! Rust NativeActivity entry point for the preflight terminal.
 #[cfg(target_os = "android")]
+mod egl_window;
+#[cfg(target_os = "android")]
+mod guntest_gpu;
+#[cfg(target_os = "android")]
 mod photo;
+#[cfg(any(target_os = "android", test))]
+mod preferences;
 #[cfg(any(target_os = "android", test))]
 mod terminal;
 
