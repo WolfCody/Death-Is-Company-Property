@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(target_os = "android")]
+use crate::{
+    egl_window::EglWindow,
+    guntest_gpu::{ArenaFrame, ArenaGpu, RgbaLayer},
+};
+#[cfg(target_os = "android")]
 use android_activity::{
     input::{InputEvent, KeyAction, Keycode, MotionAction},
     ndk::{hardware_buffer_format::HardwareBufferFormat, native_window::NativeWindow},
@@ -19,7 +24,8 @@ use std::time::Duration;
 #[cfg(target_os = "android")]
 use std::time::Instant;
 
-const TICK: Duration = Duration::from_nanos(16_666_667);
+// Match Dungeon: 120 Hz simulation, independent of selected display limit.
+const TICK: Duration = Duration::from_nanos(8_333_333);
 
 struct AppUi {
     terminal: Terminal,
@@ -34,11 +40,28 @@ struct AppUi {
     pixels: Vec<[u8; 4]>,
     #[cfg(target_os = "android")]
     columns: Vec<Option<usize>>,
+    #[cfg(target_os = "android")]
+    render_fps: u16,
     #[cfg(all(target_os = "android", feature = "device-smoke"))]
     smoke_view: Option<(Screen, Viewport)>,
 }
 
 impl AppUi {
+    #[cfg(all(target_os = "android", feature = "device-smoke"))]
+    fn log_view(&mut self, v: Viewport) {
+        let screen = self.terminal.screen();
+        if self.smoke_view != Some((screen, v)) {
+            self.smoke_view = Some((screen, v));
+            log::warn!(
+                "COMPANY_SMOKE viewport {:.4} {:.4} {:.6} {:?}",
+                v.left,
+                v.top,
+                v.scale,
+                screen
+            );
+        }
+    }
+
     fn is_drill(&self) -> bool {
         self.terminal.screen() == Screen::Drill
     }
@@ -83,6 +106,7 @@ impl AppUi {
             return;
         }
         if let Some(v) = viewport {
+            self.controls.set_look_scale(v.scale);
             let point = v.local_xy(x, y);
             if let Some(inspect) = &mut self.inspect {
                 inspect.moved(id, point);
@@ -296,6 +320,37 @@ impl AppUi {
         pixels
     }
 
+    fn battle_hud(drill: &Drill, controls: &Controls, pixels: &mut [[u8; 4]]) {
+        let (loaded, reserve) = drill.ammo();
+        let (reports, complete, failed) = drill.status();
+        let (overheated, jammed) = drill.weapon_warnings();
+        hud::overlay_trauma(
+            pixels,
+            controls,
+            hud::Readout {
+                health: drill.health(),
+                loaded,
+                reserve,
+                contacts: drill.hostile_count(),
+                reload_fraction: drill.reload_progress(),
+            },
+            &drill.medical_telemetry(),
+            &drill.medical_monitor(),
+            hud::Report {
+                reports,
+                kills: drill.kills(),
+                nearest: drill.nearest_hostile(),
+                sight: drill.sight(),
+                complete,
+                failed,
+                seconds: drill.elapsed(),
+                overheated,
+                jammed,
+                care_interrupted: drill.care_interrupted(),
+            },
+        );
+    }
+
     fn frame(&mut self, landscape: bool) {
         if let Some(inspect) = &self.inspect {
             let dzek = self.dzek.get_or_insert_with(DzekPreview::new);
@@ -314,34 +369,7 @@ impl AppUi {
             }
             self.live_frame(hud::WIDTH, hud::HEIGHT);
             let drill = self.drill.as_ref().expect("checked before live frame");
-            let (loaded, reserve) = drill.ammo();
-            let (reports, complete, failed) = drill.status();
-            let (overheated, jammed) = drill.weapon_warnings();
-            hud::overlay_trauma(
-                &mut self.pixels,
-                &self.controls,
-                hud::Readout {
-                    health: drill.health(),
-                    loaded,
-                    reserve,
-                    contacts: drill.hostile_count(),
-                    reload_fraction: drill.reload_progress(),
-                },
-                &drill.medical_telemetry(),
-                &drill.medical_monitor(),
-                hud::Report {
-                    reports,
-                    kills: drill.kills(),
-                    nearest: drill.nearest_hostile(),
-                    sight: drill.sight(),
-                    complete,
-                    failed,
-                    seconds: drill.elapsed(),
-                    overheated,
-                    jammed,
-                    care_interrupted: drill.care_interrupted(),
-                },
-            );
+            Self::battle_hud(drill, &self.controls, &mut self.pixels);
         } else {
             self.terminal.render(self.readout, &mut self.pixels);
         }
@@ -368,11 +396,157 @@ impl AppUi {
             traces: Vec::with_capacity(4),
             #[cfg(target_os = "android")]
             columns: Vec::new(),
+            #[cfg(target_os = "android")]
+            render_fps: 0,
             #[cfg(all(target_os = "android", feature = "device-smoke"))]
             smoke_view: None,
             pixels: vec![[0; 4]; (WIDTH * HEIGHT).max(hud::WIDTH * hud::HEIGHT)],
         }
     }
+}
+
+#[cfg(target_os = "android")]
+struct GpuWindow {
+    // Drop programs and buffers before the live EGL context.
+    scene: ArenaGpu,
+    egl: EglWindow,
+    foreground: Vec<[u8; 4]>,
+    hud: Vec<[u8; 4]>,
+    fighters: Vec<EnemyPose>,
+}
+
+#[cfg(target_os = "android")]
+impl GpuWindow {
+    fn new(window: &NativeWindow) -> Result<Self, String> {
+        let egl = EglWindow::new(window)?;
+        let scene = ArenaGpu::new()?;
+        let n = hud::WIDTH * hud::HEIGHT;
+        Ok(Self {
+            scene,
+            egl,
+            foreground: vec![[0; 4]; n],
+            hud: vec![[0; 4]; n],
+            fighters: Vec::with_capacity(4),
+        })
+    }
+    fn paint(&mut self, app: &AndroidApp, ui: &mut AppUi) -> Result<(), String> {
+        let [ww, wh] = self.egl.size();
+        if ww <= 0 || wh <= 0 {
+            return Ok(());
+        }
+        let (w, h) = ui.frame_size();
+        let Some(vp) = fit(app, ww as usize, wh as usize, (w, h)) else {
+            return Ok(());
+        };
+        let vw = (w as f32 * vp.scale).round() as i32;
+        let vh = (h as f32 * vp.scale).round() as i32;
+        let viewport = [
+            vp.left.round() as i32,
+            wh - vp.top.round() as i32 - vh,
+            vw,
+            vh,
+        ];
+        #[cfg(feature = "device-smoke")]
+        ui.log_view(vp);
+        let live = ui.is_live_drill() && ww > wh;
+        self.egl.set_rate(if live {
+            ui.terminal.settings().fps.as_hz()
+        } else {
+            0
+        });
+        if let Some(d) = ui.drill.as_ref().filter(|_| live) {
+            let v = d.view();
+            let camera = Camera {
+                x: v.x,
+                y: v.y,
+                z: v.z,
+                yaw: v.yaw,
+                pitch: v.pitch,
+                roll: v.roll,
+            };
+            self.foreground.fill([0; 4]);
+            ui.foreground.render(
+                &mut self.foreground,
+                hud::WIDTH,
+                hud::HEIGHT,
+                Pose {
+                    reload: d.reload_progress(),
+                    bolt: d.bolt_progress(),
+                    roll: v.roll,
+                    motion: d.weapon_motion(),
+                    sight: d.sight(),
+                },
+            );
+            self.hud.fill([0; 4]);
+            AppUi::battle_hud(d, &ui.controls, &mut self.hud);
+            hud::frame_counter(&mut self.hud, ui.render_fps, true);
+            self.fighters.clear();
+            self.fighters.extend(d.enemy_frames().map(|a| EnemyPose {
+                pos: [a.pos.x, a.pos.y],
+                face: [a.face.x, a.face.y],
+                lean: a.lean,
+                stride: a.stride,
+                flash: a.flash,
+                reload: a.reload,
+                plates: a.plates,
+                down: a.down,
+            }));
+            ui.traces.clear();
+            ui.traces.extend(d.traces().map(|t| Trace {
+                from: t.from,
+                to: t.to,
+                age: t.age,
+                impact: t.impact,
+                struck_target: t.struck_target,
+            }));
+            let size = [hud::WIDTH as i32, hud::HEIGHT as i32];
+            self.scene.render(ArenaFrame {
+                viewport,
+                internal: [1280, 576],
+                camera,
+                lighting: ArenaLighting {
+                    flashlight: d.flashlight(),
+                    muzzle_flash: d.bolt_progress(),
+                },
+                fighters: &self.fighters,
+                traces: &ui.traces,
+                time: d.elapsed(),
+                bodycam: ui.terminal.settings().bodycam,
+                foreground: Some(RgbaLayer {
+                    size,
+                    pixels: &self.foreground,
+                }),
+                hud: Some(RgbaLayer {
+                    size,
+                    pixels: &self.hud,
+                }),
+            })?;
+        } else {
+            ui.frame(ww > wh);
+            self.scene.present_rgba(
+                viewport,
+                RgbaLayer {
+                    size: [w as i32, h as i32],
+                    pixels: &ui.pixels[..w * h],
+                },
+            )?;
+        }
+        self.egl.swap()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn present(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi, gpu: &mut Option<GpuWindow>) {
+    if let Some(g) = gpu {
+        match g.paint(app, ui) {
+            Ok(()) => return,
+            Err(e) => log::warn!("GuNTest GPU render failed; using software: {e}"),
+        }
+        // Disconnect EGL before ANativeWindow_lock switches producers.
+        *gpu = None;
+        let _ = window.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8A8_UNORM));
+    }
+    paint(app, window, ui);
 }
 
 #[cfg(target_os = "android")]
@@ -393,6 +567,7 @@ pub fn run(app: AndroidApp) {
     let mut audio_failed = false;
     let mut photo_job: Option<std::sync::mpsc::Receiver<Result<String, String>>> = None;
     let mut window: Option<NativeWindow> = None;
+    let mut gpu: Option<GpuWindow> = None;
     let mut running = true;
     let mut focused = false;
     let mut resumed = false;
@@ -400,63 +575,82 @@ pub fn run(app: AndroidApp) {
     let mut clock = Instant::now();
     let mut next_frame = clock;
     let mut accumulated = Duration::ZERO;
+    let mut frames = 0u32;
+    let mut frame_sample = clock;
     while running {
         let active = resumed
             && focused
             && ui.is_live_drill()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
-        app.poll_events(
-            (active || photo_job.is_some()).then_some(Duration::from_millis(8)),
-            |event| match event {
-                PollEvent::Main(MainEvent::InitWindow { .. }) => {
-                    window = app.native_window();
-                    if let Some(w) = &window {
-                        if let Err(e) =
-                            w.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8A8_UNORM))
-                        {
-                            log::warn!("Could not request RGBA window: {e}");
+        let deadline = if active {
+            Some(
+                next_frame
+                    .saturating_duration_since(Instant::now())
+                    .min(TICK.saturating_sub(accumulated)),
+            )
+        } else {
+            photo_job.is_some().then_some(Duration::from_millis(8))
+        };
+        app.poll_events(deadline, |event| match event {
+            PollEvent::Main(MainEvent::InitWindow { .. }) => {
+                gpu = None;
+                window = app.native_window();
+                if let Some(w) = &window {
+                    match GpuWindow::new(w) {
+                        Ok(g) => {
+                            gpu = Some(g);
+                            log::warn!("Company: OpenGL ES 3 active");
+                        }
+                        Err(e) => {
+                            log::warn!("Company: OpenGL unavailable; using software: {e}");
+                            let _ = w.set_buffers_geometry(
+                                0,
+                                0,
+                                Some(HardwareBufferFormat::R8G8B8A8_UNORM),
+                            );
                         }
                     }
-                    redraw = true;
                 }
-                PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
-                    ui.cancel();
-                    window = None;
+                redraw = true;
+            }
+            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+                ui.cancel();
+                gpu = None;
+                window = None;
+            }
+            PollEvent::Main(MainEvent::RedrawNeeded { .. }) => {
+                if let Some(w) = &window {
+                    present(&app, w, &mut ui, &mut gpu);
+                    redraw = false;
                 }
-                PollEvent::Main(MainEvent::RedrawNeeded { .. }) => {
-                    if let Some(w) = &window {
-                        paint(&app, w, &mut ui);
-                        redraw = false;
-                    }
-                }
-                PollEvent::Main(
-                    MainEvent::WindowResized { .. }
-                    | MainEvent::ContentRectChanged { .. }
-                    | MainEvent::ConfigChanged { .. },
-                ) => {
-                    ui.cancel();
-                    redraw = true;
-                }
-                PollEvent::Main(MainEvent::LostFocus) => {
-                    focused = false;
-                    ui.cancel();
-                }
-                PollEvent::Main(MainEvent::Pause) => {
-                    resumed = false;
-                    ui.cancel();
-                }
-                PollEvent::Main(MainEvent::GainedFocus) => {
-                    focused = true;
-                    redraw = true;
-                }
-                PollEvent::Main(MainEvent::Resume { .. }) => {
-                    resumed = true;
-                    redraw = true;
-                }
-                PollEvent::Main(MainEvent::Destroy) => running = false,
-                _ => {}
-            },
-        );
+            }
+            PollEvent::Main(
+                MainEvent::WindowResized { .. }
+                | MainEvent::ContentRectChanged { .. }
+                | MainEvent::ConfigChanged { .. },
+            ) => {
+                ui.cancel();
+                redraw = true;
+            }
+            PollEvent::Main(MainEvent::LostFocus) => {
+                focused = false;
+                ui.cancel();
+            }
+            PollEvent::Main(MainEvent::Pause) => {
+                resumed = false;
+                ui.cancel();
+            }
+            PollEvent::Main(MainEvent::GainedFocus) => {
+                focused = true;
+                redraw = true;
+            }
+            PollEvent::Main(MainEvent::Resume { .. }) => {
+                resumed = true;
+                redraw = true;
+            }
+            PollEvent::Main(MainEvent::Destroy) => running = false,
+            _ => {}
+        });
         if !running {
             break;
         }
@@ -597,6 +791,9 @@ pub fn run(app: AndroidApp) {
             accumulated = Duration::ZERO;
             if !active_now {
                 next_frame = now;
+                ui.render_fps = 0;
+                frames = 0;
+                frame_sample = now;
                 audio = None;
                 audio_failed = false;
             }
@@ -604,11 +801,30 @@ pub fn run(app: AndroidApp) {
         clock = now;
         if redraw || (active_now && now >= next_frame) {
             if let Some(w) = &window {
-                paint(&app, w, &mut ui);
+                present(&app, w, &mut ui, &mut gpu);
+                if active_now {
+                    frames += 1;
+                    let measured = frame_sample.elapsed();
+                    if measured >= Duration::from_millis(650) {
+                        ui.render_fps = (f64::from(frames) / measured.as_secs_f64()).round() as u16;
+                        frame_sample = Instant::now();
+                        frames = 0;
+                    }
+                }
             }
             redraw = false;
-            next_frame =
-                now + Duration::from_secs_f64(1. / f64::from(ui.terminal.settings().fps.as_hz()));
+            let default = ui.terminal.settings().fps.as_hz();
+            let hz = if gpu.is_some() {
+                default
+            } else {
+                default.min(60)
+            };
+            let interval = Duration::from_secs_f64(1. / f64::from(hz));
+            next_frame = if next_frame > now {
+                next_frame
+            } else {
+                (next_frame + interval).max(now)
+            };
         }
     }
 }
@@ -638,6 +854,9 @@ fn fit(
 #[cfg(target_os = "android")]
 fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     ui.frame(window.width() > window.height());
+    if ui.is_live_drill() && window.width() > window.height() {
+        hud::frame_counter(&mut ui.pixels, ui.render_fps, false);
+    }
     let size = ui.frame_size();
     let Ok(mut buffer) = window.lock(None) else {
         return;
@@ -651,17 +870,7 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     let viewport = fit(app, buffer.width(), buffer.height(), size);
     #[cfg(feature = "device-smoke")]
     if let Some(v) = viewport {
-        let screen = ui.terminal.screen();
-        if ui.smoke_view != Some((screen, v)) {
-            ui.smoke_view = Some((screen, v));
-            log::warn!(
-                "COMPANY_SMOKE viewport {:.4} {:.4} {:.6} {:?}",
-                v.left,
-                v.top,
-                v.scale,
-                screen
-            );
-        }
+        ui.log_view(v);
     }
     let Some(lines) = buffer.lines() else {
         return;
@@ -737,11 +946,11 @@ mod tests {
     fn walk(ui: &mut AppUi, dx: f32, dy: f32, ticks: usize) {
         edge(ui, 1, [61., 162.], true);
         move_touch(ui, 1, [61. + dx, 162. + dy]);
-        for _ in 0..ticks {
+        for _ in 0..ticks * 2 {
             ui.step();
         }
         edge(ui, 1, [61. + dx, 162. + dy], false);
-        for _ in 0..12 {
+        for _ in 0..24 {
             ui.step();
         }
     }
@@ -761,7 +970,7 @@ mod tests {
         tap(&mut ui, 387., 22.);
         assert_eq!(ui.step().reload, 1, "reload started from the tap");
         let mut received = 0;
-        for _ in 0..145 {
+        for _ in 0..290 {
             received |= ui.step().reload;
         }
         assert_eq!(received & 6, 6, "actual reload emitted insert and bolt");
@@ -809,7 +1018,7 @@ mod tests {
         walk(&mut ui, -27., 0., 36);
         walk(&mut ui, 0., -26., 85);
         let mut heard = false;
-        for _ in 0..540 {
+        for _ in 0..1080 {
             let m = ui.drill.as_ref().unwrap().medical_telemetry();
             if m[36] > 0. && m[37] > 0. {
                 break;
@@ -833,7 +1042,7 @@ mod tests {
         assert_eq!(ui.drill.as_ref().unwrap().medical_telemetry()[31], 0.);
         tap(&mut ui, 435., 32.);
         assert!(!ui.step().shot, "treatment actually locks the hands");
-        for _ in 0..140 {
+        for _ in 0..280 {
             if ui.drill.as_ref().unwrap().care_interrupted() {
                 break;
             }
@@ -851,7 +1060,7 @@ mod tests {
         walk(&mut ui, 0., 29., 126);
         walk(&mut ui, 30., 0., 64);
         // Move behind the center lane's cover before trying care again.
-        walk(&mut ui, 0., 27., 55);
+        walk(&mut ui, 0., 27., 123);
         let safe = ui.drill.as_ref().unwrap().medical_telemetry();
         let priority = safe[35] as usize;
         assert!(
@@ -862,7 +1071,7 @@ mod tests {
         tap(&mut ui, 345., 77.);
         tap(&mut ui, 350., 161.);
         ui.step();
-        for _ in 0..160 {
+        for _ in 0..320 {
             ui.step();
         }
         let after = ui.drill.as_ref().unwrap().medical_telemetry();
@@ -916,7 +1125,7 @@ mod tests {
         ui.frame(true);
         assert!(baseline != ui.pixels);
         tap(&mut ui, 374., 117.);
-        for _ in 0..15 {
+        for _ in 0..30 {
             ui.step();
         }
         assert_eq!(ui.drill.as_ref().unwrap().sight(), 1.);
@@ -926,7 +1135,7 @@ mod tests {
         tap(&mut ui, 435., 32.);
         assert!(ui.step().shot);
         tap(&mut ui, 387., 22.);
-        for _ in 0..10 {
+        for _ in 0..20 {
             ui.step();
         }
         assert_eq!(ui.drill.as_ref().unwrap().sight(), 0.);
@@ -961,7 +1170,7 @@ mod tests {
         let ui_settings = ui.terminal.settings();
         assert!(!ui_settings.sfx && !ui_settings.bodycam);
         assert!(ui_settings.look.multiplier() > 1.);
-        assert_eq!(ui_settings.fps.as_hz(), 60);
+        assert_eq!(ui_settings.fps.as_hz(), 30);
         ui.back();
         tap(&mut ui, 105., 150.);
         assert!(ui.is_live_drill());
@@ -985,7 +1194,7 @@ mod tests {
         enter(&mut ui);
         let origin = ui.drill.as_ref().unwrap().view();
         edge(&mut ui, 1, [105., 32.], true);
-        for _ in 0..30 {
+        for _ in 0..60 {
             ui.step();
         }
         let left = ui.drill.as_ref().unwrap().view();
@@ -994,14 +1203,14 @@ mod tests {
         edge(&mut ui, 2, [145., 32.], true);
         edge(&mut ui, 3, [61., 162.], true);
         move_touch(&mut ui, 3, [61., 140.]);
-        for _ in 0..40 {
+        for _ in 0..80 {
             ui.step();
         }
         let right = ui.drill.as_ref().unwrap().view();
         assert!(right.x > origin.x && right.y > origin.y && right.roll > 0.09);
         edge(&mut ui, 2, [145., 32.], false);
         edge(&mut ui, 3, [61., 140.], false);
-        for _ in 0..52 {
+        for _ in 0..104 {
             ui.step();
         }
         let settled = ui.drill.as_ref().unwrap().view();
@@ -1019,7 +1228,7 @@ mod tests {
         assert!(ui.step().shot);
         let ammo = ui.drill.as_ref().unwrap().ammo();
         ui.cancel();
-        for _ in 0..25 {
+        for _ in 0..50 {
             assert!(!ui.step().shot);
         }
         assert_eq!(ui.drill.as_ref().unwrap().ammo(), ammo);

@@ -173,14 +173,15 @@ impl Drill {
         }
         let t = self.squad.time;
         let tremor = self.squad.patient.tremor();
+        let ads_look = 1. - 0.28 * self.sight;
         let (view_x, view_y) = (
-            finite(input.look_x)
+            finite(input.look_x) * ads_look
                 + 0.004 * tremor * 0.58 * ((t * 9.3).sin() - ((t - dt) * 9.3).sin()),
-            finite(input.look_y)
+            finite(input.look_y) * ads_look
                 + 0.004 * tremor * 0.47 * ((t * 13.7).sin() - ((t - dt) * 13.7).sin()),
         );
-        self.yaw = (self.yaw + view_x.clamp(-1.0, 1.0)).rem_euclid(core::f32::consts::TAU);
-        self.pitch = (self.pitch + view_y.clamp(-1.0, 1.0)).clamp(-1.45, 1.45);
+        self.yaw = (self.yaw + view_x).rem_euclid(core::f32::consts::TAU);
+        self.pitch = (self.pitch + view_y).clamp(-1.45, 1.45);
         let (right, forward) = basis(self.yaw);
         let dir = forward * axis(input.forward) + right * axis(input.strafe);
         let sprint = input.sprint && self.squad.patient.can_run();

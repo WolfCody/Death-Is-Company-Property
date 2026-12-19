@@ -45,6 +45,7 @@ def on_panel(panel, start=0):
     return wait_log(view_pat + " " + panel, start)
 
 
+wait_log("Company: OpenGL ES 3 active")
 terminal, cursor = on_panel("Terminal")
 screen("01-terminal")
 tap(285, 150, terminal)

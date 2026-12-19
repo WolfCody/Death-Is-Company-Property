@@ -42,6 +42,16 @@ The PHOTO button writes a 1280×576 clean PNG to Pictures/Company on Android 29+
 when MediaStore is available. The device smoke workflow builds the same
 NativeActivity for x86_64, in addition to the normal ARM64 APK job.
 
-Company still uses its CPU rasterizer, a 480×216 live buffer and a 30 FPS
-presentation cap. Lighting is adapted to that renderer, not a pixel-exact GLES
-reproduction or a claim of donor FPS on a phone. This only modifies GuNTest / LAB.
+On compatible Android surfaces, GuNTest now draws static geometry, moving
+fighters and world tracers on GLES 3 with a 1280×576 offscreen target. The
+bodycam pass and compositing run on the GPU; the WF516 foreground/HUD use
+small separately composited layers. The original 120 Hz simulation cadence
+is independent of the per-user 30/60/120 FPS display limit. Android receives
+a Surface refresh-rate hint while the drill is active. The CPU path is the
+fallback, and it still produces clean stills. Nothing here guarantees 120
+FPS on specific hardware.
+
+Input follows the donor physical-pixel drag convention (0.004 rad/px at 100%,
+range 50–150%); shouldering the WF516 scales look continuously to 72% at
+full aim. Device-local settings in the separate Dungeon app are not read.
+This only modifies GuNTest / LAB.

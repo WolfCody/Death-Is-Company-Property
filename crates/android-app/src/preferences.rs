@@ -4,7 +4,7 @@ use company_ui::{FrameRate, LookSensitivity, Settings};
 use std::{fs, io, path::Path};
 
 const FILE: &str = "preferences-v1";
-const HEADER: &str = "company-preferences-v1";
+const HEADER: &str = "company-preferences-v2";
 
 pub(crate) fn load(dir: &Path) -> Settings {
     fs::read_to_string(dir.join(FILE)).map_or_else(|_| Settings::default(), |raw| decode(&raw))
@@ -13,21 +13,31 @@ pub(crate) fn load(dir: &Path) -> Settings {
 fn decode(raw: &str) -> Settings {
     let mut lines = raw.lines();
     let mut out = Settings::default();
-    if lines.next() != Some(HEADER) {
-        return out;
-    }
+    let legacy = match lines.next() {
+        Some(HEADER) => false,
+        Some("company-preferences-v1") => true,
+        _ => return out,
+    };
     for entry in lines {
         match entry {
             "sfx=0" => out.sfx = false,
             "sfx=1" => out.sfx = true,
             "bodycam=0" => out.bodycam = false,
             "bodycam=1" => out.bodycam = true,
-            "look=low" => out.look = LookSensitivity::Low,
-            "look=default" => out.look = LookSensitivity::Default,
-            "look=high" => out.look = LookSensitivity::High,
-            "fps=30" => out.fps = FrameRate::Fps30,
+            "look=low" => out.look = LookSensitivity::from_percent(50),
+            "look=default" => out.look = LookSensitivity::default(),
+            "look=high" => out.look = LookSensitivity::from_percent(150),
+            "fps=30" if !legacy => out.fps = FrameRate::Fps30,
+            "fps=120" => out.fps = FrameRate::Fps120,
             "fps=60" => out.fps = FrameRate::Fps60,
-            _ => {}
+            _ => {
+                if let Some(look) = entry
+                    .strip_prefix("look=")
+                    .and_then(|s| s.parse::<u8>().ok())
+                {
+                    out.look = LookSensitivity::from_percent(look);
+                }
+            }
         }
     }
     out
@@ -37,11 +47,7 @@ pub(crate) fn store(dir: &Path, prefs: Settings) -> io::Result<()> {
     use std::io::Write;
     let file = dir.join(FILE);
     let tmp = file.with_extension("tmp");
-    let look = match prefs.look {
-        LookSensitivity::Low => "low",
-        LookSensitivity::Default => "default",
-        LookSensitivity::High => "high",
-    };
+    let look = prefs.look.percent();
     let write = (|| {
         let mut f = fs::File::create(&tmp)?;
         writeln!(
@@ -71,7 +77,7 @@ mod tests {
         assert_eq!(load(&dir), Settings::default());
         let changed = Settings {
             sfx: false,
-            look: LookSensitivity::High,
+            look: LookSensitivity::from_percent(150),
             bodycam: false,
             fps: FrameRate::Fps60,
         };
@@ -84,8 +90,8 @@ mod tests {
         .unwrap();
         let recovered = load(&dir);
         assert!(recovered.sfx);
-        assert_eq!(recovered.look, LookSensitivity::Low);
-        assert_eq!(recovered.fps, FrameRate::Fps30);
+        assert_eq!(recovered.look, LookSensitivity::from_percent(50));
+        assert_eq!(recovered.fps, FrameRate::Fps120);
         fs::write(dir.join(FILE), "corrupt").unwrap();
         assert_eq!(load(&dir), Settings::default());
         fs::remove_dir_all(dir).unwrap();

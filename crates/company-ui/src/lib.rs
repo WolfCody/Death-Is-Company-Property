@@ -31,45 +31,46 @@ pub enum Screen {
     Drill,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum LookSensitivity {
-    Low,
-    #[default]
-    Default,
-    High,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LookSensitivity(u8);
+
+impl Default for LookSensitivity {
+    fn default() -> Self {
+        Self(100)
+    }
 }
-
 impl LookSensitivity {
+    pub fn from_percent(percent: u8) -> Self {
+        Self(percent.clamp(50, 150))
+    }
+    pub const fn percent(self) -> u8 {
+        self.0
+    }
     pub const fn multiplier(self) -> f32 {
-        match self {
-            Self::Low => 0.72,
-            Self::Default => 1.0,
-            Self::High => 1.35,
-        }
+        self.0 as f32 / 100.
     }
-
-    const fn next(self) -> Self {
-        match self {
-            Self::Low => Self::Default,
-            Self::Default => Self::High,
-            Self::High => Self::Low,
-        }
+    fn next(self) -> Self {
+        Self(if self.0 >= 150 {
+            50
+        } else {
+            (self.0 + 5).min(150)
+        })
     }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Low => "LOW",
-            Self::Default => "DEFAULT",
-            Self::High => "HIGH",
-        }
+    fn previous(self) -> Self {
+        Self(if self.0 <= 50 {
+            150
+        } else {
+            self.0.saturating_sub(5).max(50)
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FrameRate {
-    #[default]
     Fps30,
     Fps60,
+    #[default]
+    Fps120,
 }
 
 impl FrameRate {
@@ -77,13 +78,14 @@ impl FrameRate {
         match self {
             Self::Fps30 => 30,
             Self::Fps60 => 60,
+            Self::Fps120 => 120,
         }
     }
-
     const fn next(self) -> Self {
         match self {
             Self::Fps30 => Self::Fps60,
-            Self::Fps60 => Self::Fps30,
+            Self::Fps60 => Self::Fps120,
+            Self::Fps120 => Self::Fps30,
         }
     }
 }
@@ -100,9 +102,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             sfx: true,
-            look: LookSensitivity::Default,
+            look: LookSensitivity::default(),
             bodycam: true,
-            fps: FrameRate::Fps30,
+            fps: FrameRate::default(),
         }
     }
 }
@@ -189,6 +191,7 @@ enum Button {
     Settings,
     Sfx,
     Look,
+    LookDown,
     Bodycam,
     Fps,
 }
@@ -221,6 +224,9 @@ impl Terminal {
             Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Drill),
             Screen::Terminal if in_rect(SETTINGS) => Some(Button::Settings),
             Screen::Settings if in_rect(OPTION_SFX) => Some(Button::Sfx),
+            Screen::Settings if in_rect(OPTION_LOOK) && (215..252).contains(&x) => {
+                Some(Button::LookDown)
+            }
             Screen::Settings if in_rect(OPTION_LOOK) => Some(Button::Look),
             Screen::Settings if in_rect(OPTION_BODYCAM) => Some(Button::Bodycam),
             Screen::Settings if in_rect(OPTION_FPS) => Some(Button::Fps),
@@ -262,6 +268,7 @@ impl Terminal {
                 Button::Settings => self.screen = Screen::Settings,
                 Button::Sfx => self.settings.sfx = !self.settings.sfx,
                 Button::Look => self.settings.look = self.settings.look.next(),
+                Button::LookDown => self.settings.look = self.settings.look.previous(),
                 Button::Bodycam => self.settings.bodycam = !self.settings.bodycam,
                 Button::Fps => self.settings.fps = self.settings.fps.next(),
                 Button::Next => {
@@ -335,11 +342,8 @@ impl Terminal {
             }
             Screen::Settings => {
                 c.text(16, 38, "CREW PREFERENCES  //  TAP TO CHANGE", 1, TEAL);
-                let fps = if self.settings.fps == FrameRate::Fps60 {
-                    "60 FPS"
-                } else {
-                    "30 FPS"
-                };
+                let fps = format!("{} FPS", self.settings.fps.as_hz());
+                let look = format!("-  {:03}%  +", self.settings.look.percent());
                 for (r, key, label, button) in [
                     (
                         OPTION_SFX,
@@ -347,19 +351,14 @@ impl Terminal {
                         on_off(self.settings.sfx),
                         Button::Sfx,
                     ),
-                    (
-                        OPTION_LOOK,
-                        "LOOK SENSITIVITY",
-                        self.settings.look.label(),
-                        Button::Look,
-                    ),
+                    (OPTION_LOOK, "LOOK SENSITIVITY", look.as_str(), Button::Look),
                     (
                         OPTION_BODYCAM,
                         "BODYCAM EFFECTS",
                         on_off(self.settings.bodycam),
                         Button::Bodycam,
                     ),
-                    (OPTION_FPS, "FRAME RATE", fps, Button::Fps),
+                    (OPTION_FPS, "FRAME RATE LIMIT", fps.as_str(), Button::Fps),
                 ] {
                     c.option(r, key, label, self.is_pressed(button));
                 }
@@ -542,7 +541,7 @@ mod menu_tests {
     #[test]
     fn settings_are_typed_and_commit_only_on_matching_release() {
         let mut t = Terminal::default();
-        assert_eq!(t.settings().fps.as_hz(), 30);
+        assert_eq!(t.settings().fps.as_hz(), 120);
         tap(&mut t, 286, 151);
         assert_eq!(t.screen(), Screen::Settings);
         let p = Some((50, 62));
@@ -556,9 +555,9 @@ mod menu_tests {
         tap(&mut t, 50, 152);
         let custom = Settings {
             sfx: false,
-            look: LookSensitivity::High,
+            look: LookSensitivity::from_percent(105),
             bodycam: false,
-            fps: FrameRate::Fps60,
+            fps: FrameRate::Fps30,
         };
         assert_eq!(t.settings(), custom);
         tap(&mut t, 50, 205);

@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! GLES 3 arena renderer. All methods (including Drop) run with the
+//! owning EGL context current on the NativeActivity presentation thread.
+#![allow(unsafe_code)] // Narrow Android GLES FFI boundary.
+mod gl;
+use company_ui::test_scene::{fighter_triangles, ArenaLighting, Camera, EnemyPose, Trace};
+use std::{ffi::CStr, marker::PhantomData, ptr, rc::Rc};
+use wolf_engine::guntest_map;
+
+const WORLD_VERT: &str = include_str!("world.vert");
+const WORLD_FRAG: &str = include_str!("world.frag");
+const SCREEN_VERT: &str = include_str!("screen.vert");
+const POST_FRAG: &str = include_str!("post.frag");
+const RGBA_FRAG: &str = include_str!("rgba.frag");
+type V3 = [f32; 3];
+type Vertex = [f32; 10];
+
+/// Premultiplied RGBA8 with top-left origin.
+#[derive(Clone, Copy)]
+pub struct RgbaLayer<'a> {
+    pub size: [i32; 2],
+    pub pixels: &'a [[u8; 4]],
+}
+
+pub struct ArenaFrame<'a> {
+    /// EGL window rectangle in bottom-left coordinates.
+    pub viewport: [i32; 4],
+    pub internal: [i32; 2],
+    pub camera: Camera,
+    pub lighting: ArenaLighting,
+    pub fighters: &'a [EnemyPose],
+    pub traces: &'a [Trace],
+    pub time: f32,
+    pub bodycam: bool,
+    pub foreground: Option<RgbaLayer<'a>>,
+    pub hud: Option<RgbaLayer<'a>>,
+}
+
+#[derive(Default)]
+pub struct ArenaGpu {
+    programs: [gl::Id; 3],
+    vao: [gl::Id; 3],
+    vbo: [gl::Id; 2],
+    textures: [gl::Id; 3],
+    frame: gl::Id,
+    depth: gl::Id,
+    scene_size: [i32; 2],
+    overlay_size: [[i32; 2]; 2],
+    static_vertices: i32,
+    dynamic: Vec<Vertex>,
+    world_uniforms: [i32; 7],
+    post_uniforms: [i32; 3],
+    max_size: i32,
+    thread_local: PhantomData<Rc<()>>,
+}
+
+fn normal([a, b, c]: [V3; 3]) -> Option<V3> {
+    let [x, y, z] = std::array::from_fn(|i| b[i] - a[i]);
+    let [u, v, w] = std::array::from_fn(|i| c[i] - a[i]);
+    let n = [y * w - z * v, z * u - x * w, x * v - y * u];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    (len > 1e-8 && len.is_finite()).then(|| n.map(|c| c / len))
+}
+
+fn push(buffer: &mut Vec<Vertex>, points: [V3; 3], color: [f32; 4]) {
+    if let Some([nx, ny, nz]) = normal(points) {
+        buffer.extend(
+            points.map(|[x, y, z]| [x, y, z, nx, ny, nz, color[0], color[1], color[2], color[3]]),
+        );
+    }
+}
+
+fn fixed_vertices() -> Vec<Vertex> {
+    let mut buffer = Vec::with_capacity(guntest_map::faces().len() * 6);
+    for face in guntest_map::faces() {
+        let [a, b, c, d] = face.corners;
+        push(&mut buffer, [a, b, c], face.color);
+        push(&mut buffer, [a, c, d], face.color);
+    }
+    buffer
+}
+
+fn dynamic_vertices(out: &mut Vec<Vertex>, fighters: &[EnemyPose], traces: &[Trace]) -> i32 {
+    out.clear();
+    for (id, pose) in fighters.iter().take(4).copied().enumerate() {
+        fighter_triangles(id, pose, |p, c| {
+            let [r, g, b, _] = c.map(|v| v as f32 / 255.);
+            let a = if c == [251, 72, 40, 255] || c == [255, 191, 102, 255] {
+                0.641
+            } else {
+                0.646
+            };
+            push(out, p, [r, g, b, a]);
+        });
+    }
+    let triangles = out.len() as i32;
+    for t in traces.iter().take(128) {
+        if !(0.0..0.15).contains(&t.age) || !t.from.into_iter().chain(t.to).all(f32::is_finite) {
+            continue;
+        }
+        let front = (t.age / 0.062).clamp(0.12, 1.);
+        let back = (front - 0.48).max(0.);
+        let a = (1. - t.age / 0.15) * 0.95;
+        for p in [back, front] {
+            let [x, y, z] = std::array::from_fn(|i| t.from[i] + (t.to[i] - t.from[i]) * p);
+            out.push([x, y, z, 0., 0., 1., a, a * 0.58, a * 0.21, 0.641]);
+        }
+    }
+    triangles
+}
+
+fn basis(c: Camera) -> [V3; 4] {
+    let (sy, cy) = c.yaw.sin_cos();
+    let (sp, cp) = c.pitch.sin_cos();
+    let (sr, cr) = c.roll.sin_cos();
+    let r = [cy, -sy, 0.];
+    let u = [-sp * sy, -sp * cy, cp];
+    [
+        [c.x, c.y, c.z],
+        std::array::from_fn(|i| r[i] * cr - u[i] * sr),
+        std::array::from_fn(|i| u[i] * cr + r[i] * sr),
+        [cp * sy, cp * cy, sp],
+    ]
+}
+
+fn check(stage: &str) -> Result<(), String> {
+    // GLES errors are only consumed, no GL pointer passed. Calls require
+    // the owning context current, as documented on this module.
+    let err = unsafe { gl::glGetError() };
+    if err == 0 {
+        Ok(())
+    } else {
+        Err(format!("GuNTest GLES {stage}: {err:#06x}"))
+    }
+}
+
+fn shader(kind: u32, source: &str) -> Result<gl::Id, String> {
+    // Include_str bytes are held for glShaderSource; explicit length means
+    // these buffers do not need trailing NUL. GLES copies before returning.
+    unsafe {
+        let id = gl::glCreateShader(kind);
+        if id == 0 {
+            return Err("GuNTest GLES: no shader (GLES3 required)".into());
+        }
+        gl::glShaderSource(id, 1, &source.as_ptr().cast(), &(source.len() as i32));
+        gl::glCompileShader(id);
+        let mut ok = 0;
+        gl::glGetShaderiv(id, gl::COMPILED, &mut ok);
+        if ok == 0 {
+            let log = info_log(id, true);
+            gl::glDeleteShader(id);
+            return Err(format!("GuNTest GLES shader: {log}"));
+        }
+        Ok(id)
+    }
+}
+
+fn info_log(id: gl::Id, is_shader: bool) -> String {
+    // GLES reports log length including its trailing NUL; cap driver output.
+    unsafe {
+        let mut len = 0;
+        if is_shader {
+            gl::glGetShaderiv(id, gl::LOG_LENGTH, &mut len);
+        } else {
+            gl::glGetProgramiv(id, gl::LOG_LENGTH, &mut len);
+        }
+        let mut buf = vec![0; len.clamp(1, 32768) as usize];
+        if is_shader {
+            gl::glGetShaderInfoLog(
+                id,
+                buf.len() as i32,
+                ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+            );
+        } else {
+            gl::glGetProgramInfoLog(
+                id,
+                buf.len() as i32,
+                ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+            );
+        }
+        String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(buf.len())])
+            .into_owned()
+    }
+}
+
+fn program(vertex: &str, fragment: &str) -> Result<gl::Id, String> {
+    let vs = shader(gl::VERTEX, vertex)?;
+    let fs = match shader(gl::FRAG, fragment) {
+        Ok(value) => value,
+        Err(error) => {
+            // Release the already-compiled shader on partial failure.
+            unsafe {
+                gl::glDeleteShader(vs);
+            }
+            return Err(error);
+        }
+    };
+    // GLES takes references to the attached objects until program deletion.
+    unsafe {
+        let id = gl::glCreateProgram();
+        if id == 0 {
+            gl::glDeleteShader(vs);
+            gl::glDeleteShader(fs);
+            return Err("GuNTest GLES: cannot allocate shader program".into());
+        }
+        gl::glAttachShader(id, vs);
+        gl::glAttachShader(id, fs);
+        gl::glLinkProgram(id);
+        gl::glDeleteShader(vs);
+        gl::glDeleteShader(fs);
+        let mut ok = 0;
+        gl::glGetProgramiv(id, gl::LINKED, &mut ok);
+        if ok == 0 {
+            let log = info_log(id, false);
+            gl::glDeleteProgram(id);
+            return Err(format!("GuNTest GLES program: {log}"));
+        }
+        Ok(id)
+    }
+}
+
+fn uniform(id: gl::Id, name: &CStr) -> i32 {
+    // Safe C string storage for the duration of the GLES call.
+    unsafe { gl::glGetUniformLocation(id, name.as_ptr()) }
+}
+
+fn upload(data: &[Vertex], usage: u32) {
+    // ARRAY_BUFFER is bound by caller. Packed float-only, no padding.
+    unsafe {
+        gl::glBufferData(
+            gl::ARRAY,
+            std::mem::size_of_val(data) as isize,
+            data.as_ptr().cast(),
+            usage,
+        );
+    }
+}
+
+fn bind_attributes(vao: gl::Id, vbo: gl::Id) {
+    // In GLES, pointer parameter is a byte offset when ARRAY_BUFFER is bound.
+    unsafe {
+        gl::glBindVertexArray(vao);
+        gl::glBindBuffer(gl::ARRAY, vbo);
+        for (id, count, offset) in [(0, 3, 0), (1, 3, 12), (2, 4, 24)] {
+            gl::glVertexAttribPointer(id, count, gl::FLOAT, 0, 40, offset as *const _);
+            gl::glEnableVertexAttribArray(id);
+        }
+    }
+}
+
+fn bind_texture(id: gl::Id) {
+    // All three programs use sampler unit zero.
+    unsafe {
+        gl::glActiveTexture(gl::TEX0);
+        gl::glBindTexture(gl::TEX, id);
+    }
+}
+
+fn config_texture(id: gl::Id) {
+    bind_texture(id);
+    // Texture pixels are world/post/LCD nearest as in the donor retro preset.
+    unsafe {
+        gl::glTexParameteri(gl::TEX, 0x2800, gl::NEAREST);
+        gl::glTexParameteri(gl::TEX, 0x2801, gl::NEAREST);
+        gl::glTexParameteri(gl::TEX, 0x2802, gl::CLAMP);
+        gl::glTexParameteri(gl::TEX, 0x2803, gl::CLAMP);
+    }
+}
+
+impl ArenaGpu {
+    pub fn new() -> Result<Self, String> {
+        let mut this = Self::default();
+        this.programs[0] = program(WORLD_VERT, WORLD_FRAG)?;
+        this.programs[1] = program(SCREEN_VERT, POST_FRAG)?;
+        this.programs[2] = program(SCREEN_VERT, RGBA_FRAG)?;
+        this.world_uniforms = [
+            c"u_eye",
+            c"u_right",
+            c"u_up",
+            c"u_forward",
+            c"u_scale",
+            c"u_lamp",
+            c"u_flash",
+        ]
+        .map(|name| uniform(this.programs[0], name));
+        this.post_uniforms =
+            [c"u_resolution", c"u_time", c"u_bodycam"].map(|name| uniform(this.programs[1], name));
+        // Each gen call writes exactly the sized array or one Id below.
+        unsafe {
+            gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
+            gl::glGenVertexArrays(3, this.vao.as_mut_ptr());
+            gl::glGenBuffers(2, this.vbo.as_mut_ptr());
+            gl::glGenTextures(3, this.textures.as_mut_ptr());
+            gl::glGenFramebuffers(1, &mut this.frame);
+            gl::glGenRenderbuffers(1, &mut this.depth);
+            for p in &this.programs[1..] {
+                gl::glUseProgram(*p);
+                gl::glUniform1i(uniform(*p, c"u_texture"), 0);
+            }
+        }
+        if this.max_size <= 0
+            || this.vao.contains(&0)
+            || this.vbo.contains(&0)
+            || this.textures.contains(&0)
+            || this.frame == 0
+            || this.depth == 0
+        {
+            return Err("GuNTest GLES: resource allocation failed".into());
+        }
+        for texture in this.textures {
+            config_texture(texture);
+        }
+        let fixed = fixed_vertices();
+        this.static_vertices = fixed.len() as i32;
+        bind_attributes(this.vao[0], this.vbo[0]);
+        upload(&fixed, gl::STATIC);
+        bind_attributes(this.vao[1], this.vbo[1]);
+        this.dynamic.reserve(33000);
+        check("initialization")?;
+        Ok(this)
+    }
+
+    fn valid_size(&self, [w, h]: [i32; 2]) -> bool {
+        w > 0 && h > 0 && w <= self.max_size && h <= self.max_size
+    }
+
+    fn target(&mut self, [w, h]: [i32; 2]) -> Result<(), String> {
+        if !self.valid_size([w, h]) {
+            return Err("GuNTest GLES: unsupported resolution".into());
+        }
+        // Reallocate textures and attached DEPTH_COMPONENT24 only after a resize.
+        unsafe {
+            gl::glBindFramebuffer(gl::FBO, self.frame);
+            if self.scene_size != [w, h] {
+                // A failed allocation invalidates the previous storage too.
+                self.scene_size = [0, 0];
+                bind_texture(self.textures[0]);
+                gl::glTexImage2D(
+                    gl::TEX,
+                    0,
+                    gl::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    gl::RGBA,
+                    gl::UBYTE,
+                    ptr::null(),
+                );
+                gl::glFramebufferTexture2D(gl::FBO, gl::COLOR_ATTACH, gl::TEX, self.textures[0], 0);
+                gl::glBindRenderbuffer(gl::RBO, self.depth);
+                gl::glRenderbufferStorage(gl::RBO, gl::DEPTH24, w, h);
+                gl::glFramebufferRenderbuffer(gl::FBO, gl::DEPTH_ATTACH, gl::RBO, self.depth);
+                if gl::glCheckFramebufferStatus(gl::FBO) != gl::COMPLETE {
+                    gl::glBindFramebuffer(gl::FBO, 0);
+                    return Err("GuNTest GLES: offscreen framebuffer incomplete".into());
+                }
+                self.scene_size = [w, h];
+            }
+            gl::glViewport(0, 0, w, h);
+        }
+        Ok(())
+    }
+
+    fn clear_window(&self, [x, y, w, h]: [i32; 4]) {
+        // The entire window, including any letterbox, is cleared; only draw uses viewport.
+        unsafe {
+            gl::glBindFramebuffer(gl::FBO, 0);
+            gl::glDisable(gl::SCISSOR);
+            gl::glDisable(gl::DEPTH_TEST);
+            gl::glDisable(gl::CULL);
+            gl::glDisable(gl::BLEND);
+            gl::glClearColor(0.008, 0.010, 0.014, 1.);
+            gl::glClear(gl::COLOR);
+            gl::glViewport(x, y, w, h);
+        }
+    }
+
+    fn layer(&mut self, index: usize, layer: RgbaLayer<'_>, blend: bool) -> Result<(), String> {
+        let [w, h] = layer.size;
+        if !self.valid_size([w, h])
+            || (w as usize).checked_mul(h as usize) != Some(layer.pixels.len())
+        {
+            return Err("GuNTest GLES: invalid RGBA overlay dimensions".into());
+        }
+        bind_texture(self.textures[1 + index]);
+        // The checked pixel count is exact; RGBA8 row bytes are always 4-aligned.
+        unsafe {
+            if self.overlay_size[index] != [w, h] {
+                gl::glTexImage2D(
+                    gl::TEX,
+                    0,
+                    gl::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    gl::RGBA,
+                    gl::UBYTE,
+                    layer.pixels.as_ptr().cast(),
+                );
+                self.overlay_size[index] = [w, h];
+            } else {
+                gl::glTexSubImage2D(
+                    gl::TEX,
+                    0,
+                    0,
+                    0,
+                    w,
+                    h,
+                    gl::RGBA,
+                    gl::UBYTE,
+                    layer.pixels.as_ptr().cast(),
+                );
+            }
+            gl::glDisable(gl::DEPTH_TEST);
+            gl::glDisable(gl::CULL);
+            if blend {
+                gl::glEnable(gl::BLEND);
+                gl::glBlendFunc(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            } else {
+                gl::glDisable(gl::BLEND);
+            }
+            gl::glBindVertexArray(self.vao[2]);
+            gl::glUseProgram(self.programs[2]);
+            gl::glDrawArrays(gl::TRI, 0, 3);
+            gl::glDisable(gl::BLEND);
+        }
+        Ok(())
+    }
+
+    /// Present an already rasterized frame without disconnecting EGL from the window.
+    pub fn present_rgba(&mut self, viewport: [i32; 4], rgba: RgbaLayer<'_>) -> Result<(), String> {
+        self.clear_window(viewport);
+        self.layer(0, rgba, false)?;
+        check("RGBA presentation")
+    }
+
+    /// Render to the window back buffer. No readback and no swap here.
+    pub fn render(&mut self, frame: ArenaFrame<'_>) -> Result<(), String> {
+        let ArenaFrame {
+            viewport,
+            internal: [w, h],
+            camera,
+            lighting,
+            fighters,
+            traces,
+            time,
+            bodycam,
+            foreground,
+            hud,
+        } = frame;
+        self.target([w, h])?;
+        let triangles = dynamic_vertices(&mut self.dynamic, fighters, traces);
+        let view = basis(camera);
+        // Programs, attachments and vertex buffers created and validated above;
+        // no foreign pointer is retained and counts refer to current uploads.
+        unsafe {
+            gl::glDisable(gl::SCISSOR);
+            gl::glDisable(gl::BLEND);
+            gl::glDisable(gl::CULL);
+            gl::glEnable(gl::DEPTH_TEST);
+            gl::glDepthMask(1);
+            gl::glDepthFunc(gl::LEQUAL);
+            gl::glClearColor(0.008, 0.010, 0.014, 1.0);
+            gl::glClear(gl::COLOR | gl::DEPTH);
+            gl::glUseProgram(self.programs[0]);
+            for (idx, [x, y, z]) in view.into_iter().enumerate() {
+                gl::glUniform3f(self.world_uniforms[idx], x, y, z);
+            }
+            let fy = 1.376_381_9;
+            gl::glUniform2f(self.world_uniforms[4], fy * h as f32 / w as f32, fy);
+            gl::glUniform1f(self.world_uniforms[5], lighting.flashlight as u8 as f32);
+            gl::glUniform1f(self.world_uniforms[6], lighting.muzzle_flash.clamp(0., 1.));
+            // The donor's opaque static quads are authored CCW; cull their
+            // backfaces to avoid running the cement shader on hidden faces.
+            gl::glEnable(gl::CULL);
+            gl::glBindVertexArray(self.vao[0]);
+            gl::glDrawArrays(gl::TRI, 0, self.static_vertices);
+            gl::glDisable(gl::CULL);
+            if !self.dynamic.is_empty() {
+                gl::glBindVertexArray(self.vao[1]);
+                gl::glBindBuffer(gl::ARRAY, self.vbo[1]);
+                upload(&self.dynamic, gl::STREAM);
+                gl::glDrawArrays(gl::TRI, 0, triangles);
+                gl::glDrawArrays(gl::LINES, triangles, self.dynamic.len() as i32 - triangles);
+            }
+        }
+        let fg = foreground.map_or(Ok(()), |layer| self.layer(0, layer, true));
+        self.clear_window(viewport);
+        fg?;
+        bind_texture(self.textures[0]);
+        // Fullscreen triangle samples the offscreen texture; all 3D has happened.
+        unsafe {
+            gl::glBindVertexArray(self.vao[2]);
+            gl::glUseProgram(self.programs[1]);
+            gl::glUniform2f(self.post_uniforms[0], w as f32, h as f32);
+            gl::glUniform1f(self.post_uniforms[1], time);
+            gl::glUniform1i(self.post_uniforms[2], i32::from(bodycam));
+            gl::glDrawArrays(gl::TRI, 0, 3);
+        }
+        if let Some(hud) = hud {
+            self.layer(1, hud, true)?;
+        }
+        check("arena frame")
+    }
+}
+
+impl Drop for ArenaGpu {
+    fn drop(&mut self) {
+        // NativeActivity owner drops this value before making EGL non-current.
+        // GLES permits deletion of zero names for partially allocated objects.
+        unsafe {
+            gl::glDeleteVertexArrays(3, self.vao.as_ptr());
+            gl::glDeleteBuffers(2, self.vbo.as_ptr());
+            gl::glDeleteTextures(3, self.textures.as_ptr());
+            gl::glDeleteRenderbuffers(1, &self.depth);
+            gl::glDeleteFramebuffers(1, &self.frame);
+            for p in self.programs {
+                if p != 0 {
+                    gl::glDeleteProgram(p);
+                }
+            }
+        }
+    }
+}

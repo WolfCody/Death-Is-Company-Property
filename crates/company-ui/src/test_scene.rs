@@ -5,6 +5,11 @@ use wolf_engine::guntest_map;
 #[path = "guntest_rig.rs"]
 mod guntest_rig;
 pub use guntest_rig::EnemyPose;
+/// Consumes the same world-space fighter mesh as the software fallback.
+pub fn fighter_triangles(slot: usize, pose: EnemyPose, emit: impl FnMut([[f32; 3]; 3], [u8; 4])) {
+    guntest_rig::emit(slot, pose, true, emit);
+}
+
 #[path = "guntest_light.rs"]
 mod guntest_light;
 pub use guntest_light::ArenaLighting;
