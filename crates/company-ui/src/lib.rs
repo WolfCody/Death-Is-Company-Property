@@ -6,12 +6,15 @@ use company_game::{
     drill::shift::{Payroll, Supply},
     story::{Decision, Flight},
 };
+mod assessment;
 mod lettering;
 mod radio;
+mod uplink;
 pub use radio::RadioPage;
 
 pub mod dzek_preview;
 pub mod hud;
+pub mod ship;
 pub mod test_scene;
 pub mod viewmodel;
 
@@ -33,7 +36,9 @@ const RED: Color = [255, 116, 112, 255];
 pub enum Screen {
     #[default]
     Terminal,
+    Dock,
     Bridge(Deck),
+    Walk,
     Briefing,
     Radio(RadioPage),
     Settings,
@@ -143,12 +148,12 @@ const BACK: Rect = rect(16, 181, 104, 44);
 const NEXT: Rect = rect(128, 181, 216, 44);
 const SHIFT: Rect = rect(174, 123, 170, 46);
 const DRILL: Rect = rect(135, 181, 209, 44);
-const GITHUB: Rect = rect(16, 181, 158, 44);
-const YOUTUBE: Rect = rect(182, 181, 162, 44);
+const GITHUB: Rect = rect(16, 178, 139, 30);
+const YOUTUBE: Rect = rect(161, 178, 133, 30);
 const LAB: Rect = rect(128, 181, 104, 44);
 const STORY: Rect = rect(240, 181, 104, 44);
-const DIRECT_DRILL: Rect = rect(16, 131, 204, 42);
-const SETTINGS: Rect = rect(228, 131, 116, 42);
+const DIRECT_DRILL: Rect = rect(16, 132, 139, 39);
+const SETTINGS: Rect = rect(161, 132, 133, 39);
 const OPTION_SFX: Rect = rect(16, 52, 328, 27);
 const OPTION_LOOK: Rect = rect(16, 82, 328, 27);
 const OPTION_BODYCAM: Rect = rect(16, 112, 328, 27);
@@ -201,6 +206,8 @@ impl Viewport {
 enum Button {
     Shift,
     Page(Deck),
+    Walk,
+    Plan(Flight),
     Arm(Option<Supply>),
     Decide(Decision),
     Deploy(Flight),
@@ -244,6 +251,10 @@ pub struct Terminal {
     pub flight: Flight,
     gun: Option<Supply>,
     arm_return: Deck,
+    from_ship: bool,
+    counter: Option<Deck>,
+    at_hatch: bool,
+    planned: Option<Flight>,
     radio_return: Option<Deck>,
     notice: Option<&'static str>,
     link: Option<ExternalLink>,
@@ -337,19 +348,21 @@ impl Terminal {
                 Button::Language => self.radio_english = !self.radio_english,
                 Button::First | Button::Second => {
                     if let Screen::Radio(page) = self.screen {
-                        self.screen = page.choose(button == Button::First).map_or_else(
-                            || self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
-                            Screen::Radio,
-                        );
+                        self.screen = page
+                            .choose(button == Button::First)
+                            .map_or_else(|| self.after_radio(), Screen::Radio);
                     }
                 }
                 Button::Back => {
                     self.back();
                 }
-                Button::Page(_) | Button::Arm(_) | Button::Decide(_) | Button::Deploy(_) => {
-                    self.bridge_action(button)
-                }
-                Button::Shift if !self.paused => self.open_bridge(),
+                Button::Walk
+                | Button::Plan(_)
+                | Button::Page(_)
+                | Button::Arm(_)
+                | Button::Decide(_)
+                | Button::Deploy(_) => self.bridge_action(button),
+                Button::Shift if !self.paused => self.arrive(),
                 Button::Drill | Button::Shift => {
                     self.campaign = button == Button::Shift;
                     self.drill_return = self.screen;
@@ -366,6 +379,8 @@ impl Terminal {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
                         Screen::Suit
+                        | Screen::Dock
+                        | Screen::Walk
                         | Screen::Drill
                         | Screen::Settings
                         | Screen::Bridge(_)
@@ -381,14 +396,27 @@ impl Terminal {
         self.pressed.take().is_some()
     }
 
+    fn after_radio(&self) -> Screen {
+        match self.radio_return {
+            Some(Deck::Home) if self.from_ship => Screen::Walk,
+            Some(Deck::Home) if self.counter == Some(Deck::Home) => Screen::Dock,
+            Some(page) => Screen::Bridge(page),
+            None => Screen::Briefing,
+        }
+    }
     pub fn back(&mut self) -> bool {
         let changed = self.screen != Screen::Terminal || self.pressed.is_some();
         self.cancel();
         self.screen = match self.screen {
             Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
             Screen::Bridge(page) => self.bridge_back(page),
+            Screen::Dock => Screen::Terminal,
+            Screen::Walk => {
+                self.arrive();
+                self.screen
+            }
             Screen::Suit => Screen::Briefing,
-            Screen::Radio(_) => self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
+            Screen::Radio(_) => self.after_radio(),
             Screen::Drill => self.drill_return,
         };
         changed
@@ -396,6 +424,9 @@ impl Terminal {
 
     /// Rasterize the same presentation for Android and for host previews.
     pub fn render(&self, data: SuitReadout, pixels: &mut [Color]) -> bool {
+        if self.screen == Screen::Terminal {
+            return self.uplink(pixels);
+        }
         let Some(pixels) = pixels.get_mut(..WIDTH * HEIGHT) else {
             return false;
         };
@@ -414,51 +445,14 @@ impl Terminal {
         c.text(27, 11, "DIC/P  //  WOLF ENGINE", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
-            Screen::Drill | Screen::Bridge(_) => return false,
+            Screen::Dock | Screen::Walk | Screen::Drill | Screen::Bridge(_) => return false,
             Screen::Radio(page) => page.render(
                 &mut c,
                 self.radio_english,
                 data.soup_cost,
                 self.pressed.map(|(_, button)| button),
             ),
-            Screen::Terminal => {
-                c.text(16, 43, "DEATH IS", 2, WHITE);
-                c.text(16, 63, "COMPANY PROPERTY", 2, AMBER);
-                c.text(16, 88, "БАНКА СУПА СТОИТ ДОРОЖЕ ТВОЕЙ ЖИЗНИ", 1, WHITE);
-                c.text(
-                    16,
-                    106,
-                    if self.save_error {
-                        "ОШИБКА СОХРАНЕНИЯ"
-                    } else if self.paused {
-                        "РЕЙС НА ПАУЗЕ"
-                    } else if self.payroll.book.pending() {
-                        "ГРУЗ НА БОРТУ / ЖДЁМ ПОДПИСЬ"
-                    } else {
-                        "ПТ-6 ПОЛСТАВКИ  /  ОРБИТА ОЛОВА"
-                    },
-                    1,
-                    if self.save_error { RED } else { TEAL },
-                );
-                c.button(
-                    DIRECT_DRILL,
-                    if self.paused {
-                        "ПРОДОЛЖИТЬ  >"
-                    } else {
-                        "НА БУКСИР  >"
-                    },
-                    true,
-                    self.is_pressed(Button::Shift),
-                );
-                c.button(
-                    SETTINGS,
-                    "НАСТРОЙКИ",
-                    false,
-                    self.is_pressed(Button::Settings),
-                );
-                c.button(GITHUB, "GITHUB", false, self.is_pressed(Button::Github));
-                c.button(YOUTUBE, "YOUTUBE", false, self.is_pressed(Button::Youtube));
-            }
+            Screen::Terminal => unreachable!(),
             Screen::Settings => {
                 c.text(16, 38, "CREW PREFERENCES  //  TAP TO CHANGE", 1, TEAL);
                 let fps = format!("{} FPS", self.settings.fps.as_hz());
@@ -546,7 +540,7 @@ impl Terminal {
                     if self.paused {
                         "RESUME 001"
                     } else {
-                        "НА БУКСИР  >"
+                        "В ДОК  >"
                     },
                     true,
                     self.is_pressed(Button::Shift),
@@ -666,6 +660,8 @@ mod menu_tests {
     fn shortcut_returns_to_home_but_contract_drill_returns_to_suit() {
         let mut t = Terminal::default();
         tap(&mut t, 70, 151);
+        assert_eq!(t.screen(), Screen::Dock);
+        t.open_bridge();
         assert_eq!(t.screen(), Screen::Bridge(crate::Deck::Home));
         tap(&mut t, 55, 155);
         tap(&mut t, 282, 212);

@@ -10,6 +10,7 @@ use company_game::{
 pub enum Deck {
     #[default]
     Home,
+    Appraisal,
     Handover,
     Scan,
     Order(Flight),
@@ -55,6 +56,7 @@ fn gun_label(gun: Option<Supply>) -> (&'static str, i64) {
 
 impl Terminal {
     pub(super) fn open_bridge(&mut self) {
+        self.from_ship = false;
         self.screen = Screen::Bridge(if self.payroll.book.pending() {
             Deck::Manifest
         } else {
@@ -68,22 +70,33 @@ impl Terminal {
             .expect("validated bridge order")
     }
     pub fn arrive(&mut self) {
-        self.screen = Screen::Bridge(if self.payroll.book.pending() {
-            Deck::Manifest
-        } else {
-            Deck::Report
-        });
+        self.notice = None;
+        self.from_ship = false;
+        self.counter = None;
+        self.at_hatch = false;
+        self.screen = Screen::Dock;
     }
 
     pub(super) fn bridge_back(&self, page: Deck) -> Screen {
         use Deck::*;
-        Screen::Bridge(match page {
-            Home | Manifest => return Screen::Terminal,
+        if self.counter == Some(page)
+            || matches!((self.counter, page), (Some(Journal(_)), Journal(_)))
+        {
+            return Screen::Dock;
+        }
+        let dest = match page {
+            Manifest if self.from_ship => return Screen::Walk,
+            Home | Manifest | Appraisal => return Screen::Dock,
             Order(Flight::Ferry | Flight::Tanker) => Scan,
             Guns => self.arm_return,
             Sign(_) => Manifest,
             _ => Home,
-        })
+        };
+        if self.from_ship && dest == Home {
+            Screen::Walk
+        } else {
+            Screen::Bridge(dest)
+        }
     }
     pub(super) fn bridge_action(&mut self, button: Button) {
         let Screen::Bridge(page) = self.screen else {
@@ -91,6 +104,17 @@ impl Terminal {
         };
         self.notice = None;
         match button {
+            Button::Walk => {
+                self.counter = None;
+                self.from_ship = true;
+                self.screen = Screen::Walk;
+            }
+            Button::Plan(flight) => {
+                self.planned = Some(flight);
+                self.screen = Screen::Walk;
+            }
+            Button::Page(Deck::Home) if self.from_ship => self.screen = Screen::Walk,
+            Button::Page(Deck::Home) if self.counter.is_some() => self.arrive(),
             Button::Page(dest) => {
                 if dest == Deck::Guns {
                     self.arm_return = page;
@@ -106,6 +130,7 @@ impl Terminal {
                 }
             }
             Button::Deploy(flight) => {
+                self.planned = None;
                 self.flight = flight;
                 self.campaign = true;
                 self.drill_return = Screen::Terminal;
@@ -142,7 +167,16 @@ impl Terminal {
         let back = rect(12, 190, 91, 40);
         let done = rect(111, 190, 237, 40);
         match page {
+            Appraisal => {
+                key(back, Back, "< В ДОК", MUTED);
+                if book.pending() {
+                    key(done, Page(Manifest), "ОТКРЫТЬ МАНИФЕСТ >", AMBER);
+                } else {
+                    key(done, Button::Walk, "НА ПТ-6 >", TEAL);
+                }
+            }
             Home => {
+                key(rect(199, 92, 149, 38), Button::Walk, "НА ПТ-6", TEAL);
                 if book.ending().is_some() {
                     key(
                         rect(12, 137, 108, 43),
@@ -164,7 +198,7 @@ impl Terminal {
                 }
                 key(rect(126, 137, 107, 43), Page(Scan), "СКАНЕР", TEAL);
                 key(rect(239, 137, 109, 43), Page(Guns), "ОРУЖИЕ", WHITE);
-                key(back, Back, "МЕНЮ", MUTED);
+                key(back, Back, "< В ДОК", MUTED);
                 key(rect(111, 190, 110, 40), Button::Call, "РАДИО", WHITE);
                 key(
                     rect(229, 190, 119, 40),
@@ -209,8 +243,16 @@ impl Terminal {
                 key(rect(110, 190, 106, 40), Page(Guns), "ОРУЖИЕ", WHITE);
                 key(
                     rect(223, 190, 125, 40),
-                    Button::Deploy(flight),
-                    "ВЫСАДКА >",
+                    if self.from_ship && !self.at_hatch {
+                        Button::Plan(flight)
+                    } else {
+                        Button::Deploy(flight)
+                    },
+                    if self.from_ship && !self.at_hatch {
+                        "К ШЛЮЗУ >"
+                    } else {
+                        "ВЫСАДКА >"
+                    },
                     AMBER,
                 );
             }
@@ -317,6 +359,20 @@ impl Terminal {
                 key(done, Page(Order(self.flight)), "К ЗАКАЗУ  >", AMBER);
             }
         }
+        {
+            for k in &mut keys {
+                if k.label == "< РУБКА" {
+                    k.label = if self.from_ship {
+                        "< ПАЛУБА"
+                    } else if self.counter.is_some() {
+                        "< В ДОК"
+                    } else {
+                        "< ПУЛЬТ"
+                    }
+                    .into();
+                }
+            }
+        }
         keys
     }
 
@@ -337,10 +393,23 @@ impl Terminal {
     pub(super) fn render_bridge(&self, c: &mut Canvas, page: Deck) {
         use Deck::*;
         let book = &self.payroll.book;
-        c.fill(rect(0, 0, 360, 26), PANEL);
+        for y in 0..240 {
+            c.fill(rect(0, y, 360, 1), [46 + (y / 5) as u8, 10, 15, 255]);
+        }
+        c.fill(rect(0, 0, 360, 26), [42, 39, 41, 255]);
         c.fill(rect(0, 25, 360, 1), EDGE);
         c.fill(rect(12, 8, 4, 9), AMBER);
-        c.text(22, 9, "ПТ-6 / ПОЛСТАВКИ", 1, WHITE);
+        c.text(
+            22,
+            9,
+            if self.from_ship {
+                "ПТ-6 / ПОЛСТАВКИ"
+            } else {
+                "ДОК 06 / ОЛОВО"
+            },
+            1,
+            AMBER,
+        );
         if self.save_error {
             c.text(178, 9, "СБОЙ СОХРАНЕНИЯ", 1, RED);
         } else {
@@ -352,9 +421,11 @@ impl Terminal {
             c.text(348 - cash.chars().count() * 8, 9, &cash, 1, TEAL);
         }
         match page {
+            Appraisal => self.assessment(c),
             Home => {
                 tug(c);
-                c.text(16, 36, "ВОЛК / УТИЛИЗАТОР", 1, AMBER);
+                let (name, price) = gun_label(self.gun);
+                c.text(16, 36, &format!("ВОЛК / {} {} КР", name, price), 1, AMBER);
                 c.text(
                     16,
                     51,
@@ -379,7 +450,17 @@ impl Terminal {
                     1,
                     WHITE,
                 );
-                c.text(16, 82, "ТЕЛО 0  /  СУП 120", 1, WHITE);
+                c.text(
+                    16,
+                    82,
+                    if self.payroll.meal {
+                        "СУП / ОПЛАЧЕН"
+                    } else {
+                        "ТЕЛО 0  /  СУП 120"
+                    },
+                    1,
+                    WHITE,
+                );
                 c.text(16, 97, "ГИБЕЛЬ: КОМПЛЕКТ -450", 1, RED);
                 c.text(16, 117, &format!("ЛИНИИ {}/6", book.links()), 1, TEAL);
                 for (i, (n, _)) in POSTS.iter().enumerate() {
@@ -388,8 +469,6 @@ impl Terminal {
                         if book.kept(*n) { TEAL } else { EDGE },
                     );
                 }
-                let (name, price) = gun_label(self.gun);
-                c.text(196, 117, &format!("{} / {} КР", name, price), 1, AMBER);
             }
             Handover => {
                 c.text(16, 36, "17.07.2186   /   ПЕРЕДАЧА ВАХТЫ", 1, AMBER);
@@ -519,7 +598,7 @@ impl Terminal {
             Report => {
                 if let Some(r) = &self.receipt {
                     let (title, body) = if r.lost {
-                        ("ВОЗВРАТ / ВАННА ПТ-6","ТЫ ОЧНУЛСЯ НА БУКСИРЕ. НОВОЕ ТЕЛО БЕСПЛАТНО. ГРУЗ ПОТЕРЯН. ЗА СНАРЯЖЕНИЕ ЕЩЁ 450 КР ДОЛГА.")
+                        ("ВОЗВРАТ / ВАННА ПТ-6","ТЕБЯ ВЕРНУЛИ В ДОК. НОВОЕ ТЕЛО БЕСПЛАТНО. ГРУЗ ПОТЕРЯН. ЗА СНАРЯЖЕНИЕ ЕЩЁ 450 КР ДОЛГА.")
                     } else if r.fulfilled {
                         ("ЗАКАЗ СДАН","ПРЕМИЯ ВКЛЮЧЕНА. БУКСИР ОТПУСТИЛ КОРПУС. СКАНЕР УЖЕ ПОЙМАЛ СЛЕДУЮЩИЙ СИГНАЛ.")
                     } else {

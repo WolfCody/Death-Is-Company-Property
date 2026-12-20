@@ -8,7 +8,7 @@ use company_game::drill::shift::{Supply, ARMS};
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 216;
 // Dungeon GuNTest takes physical screen pixels, not the internal HUD grid.
-const LOOK_RADIANS_PER_PIXEL: f32 = 0.004;
+pub(super) const LOOK_RADIANS_PER_PIXEL: f32 = 0.004;
 const LEFT: Rect = super::rect(87, 14, 36, 38);
 const RIGHT: Rect = super::rect(126, 14, 36, 38);
 const EXIT: Rect = super::rect(359, 187, 50, 25);
@@ -784,7 +784,7 @@ fn bar(width: usize, fraction: f32) -> usize {
     (width as f32 * fraction.clamp(0., 1.)) as usize
 }
 
-struct Paint<'a>(&'a mut [Color]);
+pub(super) struct Paint<'a>(pub(super) &'a mut [Color]);
 impl Paint<'_> {
     fn panel_button(&mut self, r: Rect, label: &str, accent: Color, selected: bool) {
         self.dim(r, if selected { EDGE } else { [18, 25, 29, 255] }, 240);
@@ -797,10 +797,10 @@ impl Paint<'_> {
         );
     }
 
-    fn fill(&mut self, r: Rect, c: Color) {
+    pub(super) fn fill(&mut self, r: Rect, c: Color) {
         self.dim(r, c, 255);
     }
-    fn dim(&mut self, r: Rect, c: Color, a: u16) {
+    pub(super) fn dim(&mut self, r: Rect, c: Color, a: u16) {
         for y in r.y..(r.y + r.h).min(HEIGHT) {
             for x in r.x..(r.x + r.w).min(WIDTH) {
                 let p = &mut self.0[y * WIDTH + x];
@@ -813,7 +813,7 @@ impl Paint<'_> {
             }
         }
     }
-    fn text(&mut self, x: usize, y: usize, s: &str, c: Color) {
+    pub(super) fn text(&mut self, x: usize, y: usize, s: &str, c: Color) {
         for (i, ch) in s.chars().enumerate() {
             if let Some(g) = glyph(ch) {
                 for (row, bits) in g.into_iter().enumerate() {
@@ -826,7 +826,7 @@ impl Paint<'_> {
             }
         }
     }
-    fn ring(&mut self, [cx, cy]: [f32; 2], r: f32, w: f32, c: Color, a: u16) {
+    pub(super) fn ring(&mut self, [cx, cy]: [f32; 2], r: f32, w: f32, c: Color, a: u16) {
         for y in (cy - r).max(0.) as usize..(cy + r + 1.) as usize {
             for x in (cx - r).max(0.) as usize..(cx + r + 1.) as usize {
                 let d = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
