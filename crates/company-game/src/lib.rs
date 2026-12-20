@@ -2,6 +2,7 @@
 pub mod drill;
 mod drill_navigation;
 mod drill_squad;
+pub mod story;
 use wolf_engine::{Arena, BodyPart, BrainState, Cell, HostileBrain, Operator, Vec2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContractState {

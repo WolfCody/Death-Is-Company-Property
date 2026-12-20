@@ -247,7 +247,7 @@ impl Agent {
         &mut self,
         i: usize,
         g: GridCollision<'_>,
-        posts: &[Agent; COUNT],
+        posts: &[Agent],
         visible: bool,
         station: bool,
     ) {
@@ -313,6 +313,7 @@ impl Agent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Squad {
     pub team: [Agent; COUNT],
+    pub active: usize,
     pub patient: Condition,
     pub(super) station: Option<Site>,
     pub time: f32,
@@ -328,6 +329,7 @@ impl Default for Squad {
     fn default() -> Self {
         Self {
             team: std::array::from_fn(Agent::new),
+            active: COUNT,
             patient: Condition::default(),
             station: None,
             time: 0.,
@@ -344,7 +346,7 @@ impl Default for Squad {
 impl Squad {
     pub(super) fn configure_station(&mut self, site: Site) {
         self.station = Some(site);
-        for (i, a) in self.team.iter_mut().enumerate() {
+        for (i, a) in self.team[..self.active].iter_mut().enumerate() {
             a.pos = site.guards()[i];
             a.goal = a.pos;
             a.waypoint = a.pos;
@@ -398,7 +400,8 @@ impl Squad {
             self.time += dt;
         }
         let hard = self.station.is_some();
-        let peers = self.team;
+        let snapshot = self.team;
+        let peers = &snapshot[..self.active];
         let target = offset(hero, self.aim_offset, 1.);
         let radio = self
             .contact
@@ -411,7 +414,7 @@ impl Squad {
             self.last_noise = self.time + 0.37;
         }
         let mut standing = 0;
-        for (i, a) in self.team.iter_mut().enumerate() {
+        for (i, a) in self.team[..self.active].iter_mut().enumerate() {
             a.flash = (a.flash - dt).max(0.);
             let alive = a.health > 0;
             let old = a.pos;
@@ -467,7 +470,7 @@ impl Squad {
                 }
                 a.think -= dt;
                 if a.think <= 0. {
-                    a.choose(i, grid, &peers, sees, hard);
+                    a.choose(i, grid, peers, sees, hard);
                     a.think = if hard {
                         0.23 + a.dice() * 0.20
                     } else {
