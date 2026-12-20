@@ -211,14 +211,24 @@ pub const ARMS: [(&str, WeaponSpec, u16); 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Supply {
     Rifle,
+    Carbine,
+    Marksman,
     Plates,
     Ammo,
 }
 impl Supply {
-    pub const ALL: [Self; 3] = [Self::Rifle, Self::Plates, Self::Ammo];
+    pub const ALL: [Self; 5] = [
+        Self::Rifle,
+        Self::Carbine,
+        Self::Marksman,
+        Self::Plates,
+        Self::Ammo,
+    ];
     pub fn offer(self) -> (&'static str, i64) {
         match self {
             Self::Rifle => ("WF516", 160),
+            Self::Carbine => ("C24", 110),
+            Self::Marksman => ("L12", 210),
             Self::Plates => ("ARMOR", 90),
             Self::Ammo => ("AMMO", 35),
         }
@@ -240,7 +250,9 @@ impl Drill {
     }
     pub fn supplied(&self, item: Supply) -> bool {
         self.shift.as_ref().is_some_and(|m| {
-            m.bought & (1 << item as u8) != 0 || (item == Supply::Rifle && m.rifle.is_some())
+            m.bought & (1 << item as u8) != 0
+                || (matches!(item, Supply::Rifle | Supply::Carbine | Supply::Marksman)
+                    && m.rifle.is_some())
         })
     }
     pub fn buy(&mut self, item: Supply) -> bool {
@@ -252,9 +264,14 @@ impl Drill {
         m.balance -= price;
         m.bought |= 1 << item as u8;
         match item {
-            Supply::Rifle => {
-                m.rifle = Some(0);
-                self.equip(0, 30);
+            Supply::Rifle | Supply::Carbine | Supply::Marksman => {
+                let i = match item {
+                    Supply::Carbine => 1,
+                    Supply::Marksman => 3,
+                    _ => 0,
+                };
+                m.rifle = Some(i);
+                self.equip(i, ARMS[i].1.magazine_capacity);
             }
             Supply::Plates => self.squad.patient.reinforce(),
             Supply::Ammo => self
@@ -342,6 +359,27 @@ impl Drill {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn choose_one_long_gun_without_reselling_company_gear() {
+        for (item, i) in [
+            (Supply::Rifle, 0),
+            (Supply::Carbine, 1),
+            (Supply::Marksman, 3),
+        ] {
+            let mut pay = Payroll {
+                cash: 500,
+                ..Default::default()
+            };
+            let mut d = pay.launch();
+            assert!(d.buy(item));
+            assert!(!d.buy(Supply::Carbine));
+            assert_eq!(d.weapon_name(), ARMS[i].0);
+            assert_eq!(d.ammo().0, ARMS[i].1.magazine_capacity);
+            d.interact();
+            assert_eq!(pay.settle(&d).unwrap().gross, 0);
+            assert_eq!(pay.cash, 500 - item.offer().1);
+        }
+    }
     #[test]
     fn dock_issues_once_and_settles_on_death() {
         let mut pay = Payroll {

@@ -243,7 +243,14 @@ impl Agent {
         *plate -= stopped;
         raw.saturating_sub(stopped.round() as u16).max(1)
     }
-    fn choose(&mut self, i: usize, g: GridCollision<'_>, posts: &[Agent; COUNT], visible: bool) {
+    fn choose(
+        &mut self,
+        i: usize,
+        g: GridCollision<'_>,
+        posts: &[Agent; COUNT],
+        visible: bool,
+        station: bool,
+    ) {
         let Some(t) = self.memory else {
             if diff(self.goal, self.pos).length() < 0.45 {
                 self.patrol = (self.patrol + 5) % POSTS.len();
@@ -258,9 +265,14 @@ impl Agent {
             return;
         };
         let hide = self.interrupted();
-        let flanking = (i == 1 || i == 2) && self.seen > 1.;
+        let flanking = (i == 1 || (!station && i == 2)) && self.seen > 1.;
+        let preferred = if station { [7., 3., 5., 13.][i] } else { 7. };
         let mut best = f32::NEG_INFINITY;
-        if visible && !hide && diff(t, self.pos).length() > 3. && self.lean.abs() > 0.15 {
+        if visible
+            && !hide
+            && diff(t, self.pos).length() > (if station { preferred * 0.7 } else { 3. })
+            && self.lean.abs() > 0.15
+        {
             self.goal = self.pos;
             return;
         }
@@ -284,7 +296,8 @@ impl Agent {
                 score -= dist * 1.6;
             } else {
                 let lane = if i == 1 { t.x - 5. } else { t.x + 5. };
-                score += cover * 9. + if exposed { 2. } else { 0. } - (dist - 7.).abs() * 0.56;
+                score += cover * 9. + if exposed { 2. } else { 0. }
+                    - (dist - preferred).abs() * if station { 1.18 } else { 0.56 };
                 if flanking {
                     score -= (p.x - lane).abs() * 0.88;
                 }
@@ -454,7 +467,7 @@ impl Squad {
                 }
                 a.think -= dt;
                 if a.think <= 0. {
-                    a.choose(i, grid, &peers, sees);
+                    a.choose(i, grid, &peers, sees, hard);
                     a.think = if hard {
                         0.23 + a.dice() * 0.20
                     } else {

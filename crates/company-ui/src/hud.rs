@@ -258,7 +258,9 @@ impl Controls {
         {
             if let Some(t) = slot.take() {
                 if let Role::Supply(item) = t.role {
-                    if hit(supply_slot(item), point) {
+                    if hit(supply_slot(item), point)
+                        && (point[0] - t.origin[0]).hypot(point[1] - t.origin[1]) < 9.
+                    {
                         self.order = Some(item);
                     }
                 }
@@ -981,7 +983,7 @@ pub fn station_overlay(
         }
     };
     if let Some(balance) = drill.dock_balance().filter(|_| !controls.treating) {
-        p.fill(super::rect(130, 138, 189, 11), panel);
+        p.fill(super::rect(130, 138, 317, 11), panel);
         p.text(
             133,
             140,
@@ -1003,7 +1005,14 @@ pub fn station_overlay(
             p.fill(super::rect(r.x, r.y, r.w, 1), color);
             p.text(r.x + 6, r.y + 4, name, WHITE);
             let cost = if done {
-                "ISSUED".to_owned()
+                if matches!(item, Supply::Rifle | Supply::Carbine | Supply::Marksman)
+                    && drill.weapon_name() != name
+                {
+                    "LOCKED"
+                } else {
+                    "ISSUED"
+                }
+                .to_owned()
             } else {
                 format!("{price} CR")
             };
