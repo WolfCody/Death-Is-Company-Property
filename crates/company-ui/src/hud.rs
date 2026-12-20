@@ -943,6 +943,13 @@ pub fn inspection_overlay(pixels: &mut [Color], loaded: bool) {
     );
 }
 
+/// Never capture a tap in an invisible purchase slot under the sight.
+pub fn supply_balance(drill: &company_game::drill::Drill) -> Option<i64> {
+    drill
+        .dock_balance()
+        .filter(|_| drill.sight() < 0.08 && drill.reload_progress() == 0.)
+}
+
 /// Portable scanner, shared by the software and GLES presentations.
 pub fn station_overlay(
     pixels: &mut [Color],
@@ -1016,7 +1023,7 @@ pub fn station_overlay(
             None => ("----", format!("BAG {} / FIND AMBER", drill.cargo()), MUTED),
         }
     };
-    if let Some(balance) = drill.dock_balance().filter(|_| !controls.treating) {
+    if let Some(balance) = supply_balance(drill).filter(|_| !controls.treating) {
         p.fill(super::rect(130, 138, 317, 11), panel);
         p.text(
             133,

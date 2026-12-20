@@ -506,6 +506,35 @@ fn relay_faces(f: &mut Vec<Face>, lamp: C) {
             color: if i % 3 == 0 { lamp } else { steel },
         });
     }
+    // The feed pipes run along the two sides of the antenna. Stepped
+    // collars and alternating cables identify the east and west returns.
+    for (x, side, ink) in [(10., -1., lamp), (17., 1., amber)] {
+        for y in [12.22, 12.57, 14.43, 14.78] {
+            for (z, top, r, color) in [
+                (0.0, 3.45, 0.075, steel),
+                (0.38, 0.55, 0.106, violet),
+                (1.98, 2.14, 0.106, steel),
+                (2.03, 2.08, 0.11, ink),
+                (2.88, 3.13, 0.103, steel),
+            ] {
+                let point = |k: i32, h| {
+                    let theta = k as f32 * std::f32::consts::PI / 6.;
+                    [x + side * r * theta.sin(), y + r * theta.cos(), h]
+                };
+                for i in 0..6 {
+                    f.push(Face {
+                        corners: [
+                            point(i, z),
+                            point(i + 1, z),
+                            point(i + 1, top),
+                            point(i, top),
+                        ],
+                        color,
+                    });
+                }
+            }
+        }
+    }
     // The white pulse symbol identifies the core from either loop. Nested
     // front-facing rings and a segmented amber dial on the spawn shutter.
     for (y, side) in [(7., -1.), (10., -1.), (17., 1.), (21., 1.)] {
@@ -564,11 +593,80 @@ fn relay_faces(f: &mut Vec<Face>, lamp: C) {
         }
     }
 }
+// Pressed steel inspection panels. Four oriented quads make the bevel;
+// face strips share the station mesh and do not require extra draw calls.
+fn service_panel(f: &mut Vec<Face>, center: Vec2, normal: Vec2, trim: C, lamp: C) {
+    let p = |u: f32, v: f32, d: f32| {
+        [
+            center.x + normal.x * d - normal.y * u,
+            center.y + normal.y * d + normal.x * u,
+            v,
+        ]
+    };
+    let dark = [0.055, 0.071, 0.09, 0.635];
+    let edge = [0.37, 0.39, 0.41, 0.635];
+    let ring = |w: f32, z: f32, d: f32| {
+        [
+            p(-w, 1.42 - z, d),
+            p(w, 1.42 - z, d),
+            p(w, 1.42 + z, d),
+            p(-w, 1.42 + z, d),
+        ]
+    };
+    let base = ring(0.48, 1.08, 0.002);
+    let front = ring(0.41, 0.99, 0.046);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        f.push(Face {
+            corners: [base[i], base[j], front[j], front[i]],
+            color: if i == 2 { edge } else { dark },
+        });
+    }
+    f.push(Face {
+        corners: front,
+        color: [0.10, 0.13, 0.17, 0.635],
+    });
+    let mut plate = |x, y, w: f32, h: f32, d, color| {
+        f.push(Face {
+            corners: [
+                p(x, y, d),
+                p(x + w, y, d),
+                p(x + w, y + h, d),
+                p(x, y + h, d),
+            ],
+            color,
+        })
+    };
+    for side in [-0.38, 0.33] {
+        plate(side, 0.51, 0.05, 1.84, 0.05, edge);
+    }
+    plate(-0.29, 0.59, 0.58, 0.69, 0.05, dark);
+    for i in 0..7 {
+        plate(-0.26, 0.64 + i as f32 * 0.087, 0.52, 0.032, 0.052, edge);
+    }
+    plate(-0.29, 1.38, 0.58, 0.22, 0.05, trim);
+    plate(-0.26, 1.42, 0.52, 0.13, 0.053, dark);
+    for i in 0..3 {
+        plate(
+            -0.21 + i as f32 * 0.11,
+            1.46,
+            0.063,
+            0.055,
+            0.057,
+            if i == 0 { lamp } else { trim },
+        );
+    }
+    for i in 0..3 {
+        plate(-0.24 + i as f32 * 0.18, 1.72, 0.12, 0.53, 0.058, dark);
+    }
+    plate(-0.25, 2.29, 0.50, 0.047, 0.052, trim);
+}
+
 fn make_faces(site: Site) -> Vec<Face> {
     let (metal, trim, lamp) = site.palette();
     let mut f = Vec::new();
     // Continuous deck and overhead enclosure. Bulkhead blocks use the
-    // same rectangles as navigation; all detailing is recessed overhead.
+    // same rectangles as navigation; details stay within the collision margin.
     box_faces(&mut f, [0., 0., -0.2], [27., 26., 0.], FLOOR);
     box_faces(&mut f, [0., 0., 3.45], [27., 26., 3.65], DARK);
     for &[x, y, r, b] in site.walls() {
@@ -586,6 +684,29 @@ fn make_faces(site: Site) -> Vec<Face> {
             [r + 0.008, b + 0.008, 2.78],
             trim,
         );
+    }
+    // Put access panels only on open faces. Stagger them so an empty
+    // stretch of bulkhead remains readable around the objective marker.
+    let wall = |x: usize, y: usize| site.grid()[y * WIDTH + x];
+    for &[x, y, r, b] in site.walls().iter().skip(4) {
+        for (px, py, dx, dy) in [
+            (x, y, 0, -1),
+            (r - 1, b - 1, 0, 1),
+            (x, b - 1, -1, 0),
+            (r - 1, y, 1, 0),
+        ] {
+            let test_x = px.wrapping_add_signed(dx);
+            let test_y = py.wrapping_add_signed(dy);
+            if (px + py + test_y) % 3 != 0 || wall(test_x, test_y) {
+                continue;
+            }
+            if site == Site::Relay && (12..15).contains(&px) && dy != 0 {
+                continue;
+            }
+            let n = Vec2::new(dx as f32, dy as f32);
+            let center = Vec2::new(px as f32 + 0.5, py as f32 + 0.5) + n * 0.5;
+            service_panel(&mut f, center, n, trim, lamp);
+        }
     }
     // Repeating exposed beams, utility conduits and emergency luminaires.
     for y in [2., 6., 10., 14., 18., 22.] {

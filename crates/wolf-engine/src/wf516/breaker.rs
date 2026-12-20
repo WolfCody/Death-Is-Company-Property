@@ -160,15 +160,72 @@ pub(crate) fn build() -> Result<ViewmodelMesh, ViewmodelError> {
         };
         m.loft(notch(34.), notch(42.), PARK);
     }
-    let glass =
-        [(-39., 110.), (39., 110.), (39., 188.), (-39., 188.)].map(|(z, y)| local(660., y, z));
-    for idx in [[0, 1, 2], [0, 2, 3]] {
+    // Clip the reticle to the actual twelve-sided aperture, including
+    // when shouldering the weapon from the hip.
+    let rim = |i: usize| {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
+        local(660., 149. + s * 43., c * 43.)
+    };
+    for i in 0..12 {
         m.faces.push(MeshTriangle {
-            points: idx.map(|i| glass[i]),
+            points: [local(660., 149., 0.), rim(i), rim(i + 1)],
             base_color: [0.; 3],
             uv: Some([[20., 0.]; 3]),
             part: MeshPart::Receiver,
         });
+    }
+    // Rear-facing cap with the two exposed screws, three claw cuts and
+    // a ribbed top rail. These remain visible behind the sight at hip level.
+    m.block([615., 184., 618., 198.], 29., BLACK);
+    for side in [-1., 1.] {
+        let disc = |x, r: f32| {
+            std::array::from_fn::<_, 8, _>(|i| {
+                let (s, c) = (i as f32 * std::f32::consts::TAU / 8.).sin_cos();
+                local(x, 191. + s * r, side * 36. + c * r)
+            })
+        };
+        m.loft(disc(613., 6.), disc(619., 6.), GUN);
+        m.loft(disc(612., 3.), disc(613., 3.), BLACK);
+        let wing = |z: f32| {
+            [[615., 197.], [628., 165.], [677., 165.], [700., 197.]]
+                .map(|[x, y]| local(x, y, side * z))
+        };
+        m.loft(wing(48.), wing(56.), PARK);
+        m.line([631., 171., 669., 171.], 4., 57., HAZARD);
+    }
+    for offset in [-14., 0., 14.] {
+        let stripe = |x| {
+            [
+                [offset + 6., 185.],
+                [offset + 10., 185.],
+                [offset - 5., 197.],
+                [offset - 10., 197.],
+            ]
+            .map(|[z, y]| local(x, y, z))
+        };
+        m.loft(stripe(614.), stripe(616.), FIRE);
+    }
+    for i in 0..5 {
+        let x = 521. + i as f32 * 18.;
+        m.block([x, 193., x + 12., 201.], 40., GUN);
+        m.block([x, 191., x + 2., 195.], 39., EDGE);
+    }
+    for i in 0..3 {
+        let x = 386. + i as f32 * 25.;
+        m.block([x, 224., x + 12., 250.], 57., PARK);
+        m.block([x, 222., x + 3., 226.], 56., GUN);
+    }
+    m.block([452., 232., 458., 253.], 40., BLACK);
+    m.block([450., 237., 455., 247.], 25., GUN);
+    for j in -2..=2 {
+        let groove = |z| {
+            [[448., 239.], [450., 239.], [450., 245.], [448., 245.]].map(|[x, y]| local(x, y, z))
+        };
+        m.loft(
+            groove(j as f32 * 9. - 2.),
+            groove(j as f32 * 9. + 2.),
+            RUBBER,
+        );
     }
     finish(m, MUZZLE)
 }

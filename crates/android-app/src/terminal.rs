@@ -279,7 +279,7 @@ impl AppUi {
                         && self
                             .drill
                             .as_ref()
-                            .is_some_and(|d| d.dock_balance().is_some())
+                            .is_some_and(|d| hud::supply_balance(d).is_some())
                     {
                         self.controls.dock_down(id, point);
                     } else if landscape {
@@ -292,7 +292,9 @@ impl AppUi {
                 }
                 if let Some(item) = self.controls.take_order() {
                     if let Some(d) = &mut self.drill {
-                        d.buy(item);
+                        if hud::supply_balance(d).is_some() {
+                            d.buy(item);
+                        }
                     }
                 }
                 if self.controls.take_exit() {
@@ -1329,6 +1331,37 @@ mod tests {
             assert_eq!(ui.terminal.payroll.cash, 240 - cost);
         }
     }
+    #[test]
+    fn relay_touch_route_hides_supply_controls_while_aiming() {
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        for (x, y) in [(170., 155.), (120., 155.), (280., 210.)] {
+            tap(&mut ui, x, y);
+        }
+        let d = ui.drill.as_ref().unwrap();
+        assert_eq!(d.site().unwrap().name(), "RELAY");
+        assert_eq!(d.hostile_count(), 4);
+        tap(&mut ui, 380., 116.);
+        for _ in 0..30 {
+            ui.step();
+        }
+        assert!(hud::supply_balance(ui.drill.as_ref().unwrap()).is_none());
+        tap(&mut ui, 416., 161.);
+        assert!(ui.drill.as_ref().unwrap().pistol());
+        tap(&mut ui, 380., 116.);
+        for _ in 0..30 {
+            ui.step();
+        }
+        tap(&mut ui, 416., 161.);
+        let d = ui.drill.as_ref().unwrap();
+        assert!(d.shotgun());
+        assert_eq!(d.dock_balance(), Some(55));
+        tap(&mut ui, 436., 31.);
+        assert!(ui.step().shot);
+        assert_eq!(ui.drill.as_ref().unwrap().traces().count(), 8);
+        ui.frame(true);
+    }
+
     // Drive the real stick with the wrist map. No position writes or skipped collision.
     fn follow_guide(ui: &mut AppUi) {
         let d = ui.drill.as_ref().unwrap();
