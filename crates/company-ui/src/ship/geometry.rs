@@ -5,6 +5,8 @@ use company_game::ship::{fixtures, Port};
 mod dock;
 #[path = "field.rs"]
 mod field;
+#[path = "freezer.rs"]
+mod freezer;
 type Point = [f32; 3];
 type Paint = [u8; 3];
 pub struct Quad {

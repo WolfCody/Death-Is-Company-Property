@@ -2,7 +2,11 @@
 //! The bridge console owns one live sortie. Back opens a suspended recall panel.
 use super::*;
 use crate::Color;
+use company_game::night::{Bus, Drone, Event, Station, FERRY};
+#[path = "crawler.rs"]
+mod crawler;
 use company_game::belt::{dot, price, Case, Lock, Sortie, Vessel, CONTACTS, DOCK};
+use crawler::{BUS, ROUTE};
 
 const VOID: Color = [5, 12, 21, 255];
 const ICE: Color = [129, 211, 246, 255];
@@ -21,6 +25,12 @@ const TOOL: Rect = rect(364, 162, 106, 45);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Key {
     Back,
+    Ferry,
+    Power,
+    Use(Option<Station>),
+    Scan,
+    Detach,
+    Rail,
     Launch(Vessel),
     Sign(Case),
     Next,
@@ -43,12 +53,15 @@ pub enum Signal {
     Winch,
     Cargo,
     Impact,
+    Ring,
 }
 
 #[derive(Default)]
 pub(super) struct Helm {
     pub signal: Option<Signal>,
     repeat: u8,
+    bell: u8,
+    detach: bool,
     flight: Option<Sortie>,
     stick: Option<(i32, [f32; 2])>,
     look: Option<(i32, [f32; 2])>,
@@ -58,7 +71,20 @@ pub(super) struct Helm {
 }
 
 impl Helm {
+    pub fn drone(&self) -> Option<&Drone> {
+        self.flight.as_ref()?.recovery.drone.as_ref()
+    }
     pub fn camera(&self) -> Camera {
+        if let Some(d) = self.drone() {
+            return Camera {
+                x: d.x,
+                y: d.y,
+                z: 1.18 + 0.011 * (d.elapsed * 3.).sin(),
+                yaw: d.yaw,
+                pitch: d.pitch,
+                roll: 0.,
+            };
+        }
         if let Some(s) = &self.flight {
             let [x, y, z] = s.position;
             Camera {
@@ -81,6 +107,9 @@ impl Helm {
         }
     }
     pub fn depleted(&self, t: &Terminal) -> u8 {
+        if let Some(d) = self.drone() {
+            return d.flags();
+        }
         self.flight
             .as_ref()
             .map_or(t.payroll.belt.left, Sortie::left)
@@ -103,6 +132,27 @@ impl Helm {
             };
         }
         if let Some(s) = &self.flight {
+            if let Some(d) = &s.recovery.drone {
+                return [
+                    (TARGET, Key::Power),
+                    (AUTO, Key::Scan),
+                    (HOME, Key::Rail),
+                    (STOP, Key::Detach),
+                    (TOOL, Key::Use(d.station())),
+                ]
+                .into_iter()
+                .find_map(|(r, k)| hit(r).then_some(k));
+            }
+            if hit(ROUTE) && !s.recovery.spent {
+                return Some(Key::Ferry);
+            }
+            if hit(BUS)
+                && (s.target == FERRY
+                    || s.recovery.sample.is_some()
+                    || s.recovery.bus != Bus::Drive)
+            {
+                return Some(Key::Power);
+            }
             return [
                 (TARGET, Key::Next),
                 (AUTO, Key::Auto),
@@ -175,6 +225,9 @@ impl Helm {
         if self.hit(t, p) != Some(k) {
             return;
         }
+        if k != Key::Detach {
+            self.detach = false;
+        }
         match k {
             Key::Back => {
                 self.cancel();
@@ -202,6 +255,48 @@ impl Helm {
             _ => {
                 if let Some(s) = &mut self.flight {
                     match k {
+                        Key::Power => {
+                            s.recovery.bus = s.recovery.bus.next();
+                            self.signal = Some(Signal::Winch);
+                        }
+                        Key::Ferry if s.at_ferry() => {
+                            if s.deploy() {
+                                self.stick = None;
+                                self.look = None;
+                                self.signal = Some(Signal::Cargo);
+                            }
+                        }
+                        Key::Ferry => {
+                            s.select(FERRY);
+                            s.auto = true;
+                            s.brake = false;
+                        }
+                        Key::Rail => {
+                            if let Some(d) = &mut s.recovery.drone {
+                                d.returning = !d.returning;
+                                self.stick = None;
+                            }
+                        }
+                        Key::Detach if !self.detach => self.detach = true,
+                        Key::Detach | Key::Use(_) | Key::Scan => {
+                            let event = match k {
+                                Key::Use(_) => s.operate(),
+                                Key::Scan => s.recovery.scan(),
+                                _ => s.recovery.abort(),
+                            };
+                            self.detach = false;
+                            if s.recovery.drone.is_none() {
+                                self.stick = None;
+                                self.look = None;
+                            }
+                            self.signal = Some(match event {
+                                Event::Lost | Event::Shock => Signal::Impact,
+                                Event::Switch => Signal::Winch,
+                                Event::Scanned => Signal::Beam,
+                                Event::Blocked => return,
+                                _ => Signal::Cargo,
+                            });
+                        }
                         Key::Next => s.select((s.target + 1) % CONTACTS.len()),
                         Key::Home => {
                             s.select(DOCK);
@@ -225,6 +320,7 @@ impl Helm {
         self.look = None;
         self.press = None;
         self.confirm = None;
+        self.detach = false;
         self.signal = None;
         self.repeat = 0;
     }
@@ -235,10 +331,36 @@ impl Helm {
         if let Some(s) = &mut self.flight {
             let (old, load, bump) = (s.velocity, s.tonnes(), s.bump);
             let beam = s.cutting;
+            let shock = s.recovery.drone.as_ref().map(|d| d.shock);
             s.tick(
                 self.stick.map_or([0.; 2], |(_, a)| a),
                 self.press.is_some_and(|(_, k)| k == Key::Cut),
             );
+            if let Some(old) = shock {
+                self.repeat = self.repeat.saturating_sub(1);
+                if let Some(d) = &s.recovery.drone {
+                    self.bell = self.bell.saturating_sub(1);
+                    if d.shock > old {
+                        self.signal = Some(Signal::Impact);
+                    } else if d.open && !d.tape && !s.recovery.all_calls && self.bell == 0 {
+                        self.signal = Some(Signal::Ring);
+                        self.bell = 208;
+                    } else if self.repeat == 0
+                        && (self.stick.is_some() || d.returning)
+                        && s.recovery.bus == Bus::Drive
+                    {
+                        self.signal = Some(Signal::Burn);
+                        self.repeat = 32;
+                    }
+                } else {
+                    self.signal = Some(Signal::Impact);
+                    self.stick = None;
+                    self.look = None;
+                    self.press = None;
+                    self.detach = false;
+                }
+                return;
+            }
             // Sound travels through the hull. Re-trigger short motor grains
             // only while the drive is accelerating or the tool is working.
             self.repeat = self.repeat.saturating_sub(1);
@@ -283,7 +405,12 @@ impl Helm {
             self.chart(t, p);
             return;
         };
-        self.instruments(t, p, s);
+        if let Some(d) = &s.recovery.drone {
+            self.feed(p, s, d);
+        } else {
+            self.instruments(t, p, s);
+            self.flight_keys(p, s);
+        }
         if self.paused {
             p.dim(rect(0, 0, 480, 216), VOID, 234);
             self.key(p, RETURN, Key::Back, "< НАЗАД", TEAL);
@@ -607,7 +734,9 @@ impl Helm {
                 );
             }
         }
-        let status = if s.bump > 0. {
+        let status = if s.at_ferry() && !s.recovery.spent && !s.cutting && s.flash <= 0. {
+            "ДРОН ИЛИ ЛЕБЁДКА"
+        } else if s.bump > 0. {
             "ОТБОЙ / СБРОСЬ СКОРОСТЬ"
         } else if s.flash > 0. {
             "ГРУЗ ЗАХВАЧЕН"

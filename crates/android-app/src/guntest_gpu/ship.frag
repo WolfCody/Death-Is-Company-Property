@@ -75,7 +75,27 @@ void main() {
     int mat=int(v_color.a+.5);
     bool horizontal=abs(n.z)>.7;
     vec2 q=horizontal?p.xy:vec2(abs(n.x)>.7?p.y:p.x,p.z);
-    if (mat==4) {
+    if (u_dock==3) {
+        if (mat>=30 && (u_links & (1<<(mat-30)))!=0) discard;
+        if (mat==1) {
+            c*=1.24;
+        } else {
+            float cold=smoothstep(6.5,8.2,p.y);
+            vec3 lamp=mix(vec3(1.,.42,.16),vec3(.14,.69,1.),cold);
+            vec3 head=normalize(u_eye-p);
+            float light=max(0.,dot(n,head));
+            float nearLamp=1./(1.+distance(p,u_eye)*.32);
+            float glare=1./(1.+pow(abs(mod(p.y+.38,2.)-1.)*3.,2.)+abs(p.z-3.2));
+            float wear=.9+.12*hash(floor(q*149.));
+            vec2 edges=abs(fract(q*vec2(1.,2.))-.5);
+            if (mat==5 || mat==0) wear*=1.-.45*step(.491,max(edges.x,edges.y));
+            c*=wear*(vec3(.13,.19,.27)+lamp*(.32+.93*glare)+vec3(.74,.87,1.)*nearLamp*(.32+light));
+            if(mat==5) c+=lamp*glare*.6/(1.+abs(abs(p.x)-.84)*2.);
+            if(mat>=30)c+=v_color.rgb*.32;
+            c+=vec3(.12,.13,.16)*pow(light,24.);
+            c=mix(c,lamp*.16,smoothstep(3.,20.,v_depth)*.67);
+        }
+    } else if (mat==4) {
         c=orbit(ray);
     } else if (u_dock==2 && mat!=1) {
         vec3 sun=normalize(vec3(-.68,-.38,.75));

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PT-6. One view of the campaign log, wallet, radio and work orders.
+mod exchange;
 mod geometry;
 mod helm;
 mod port;
@@ -9,6 +10,7 @@ pub enum Scene {
     Deck,
     Dock,
     Belt,
+    Freezer,
 }
 impl Scene {
     pub fn index(self) -> usize {
@@ -19,6 +21,7 @@ impl Scene {
             Self::Deck => Hull::default(),
             Self::Dock => Hull::dock(),
             Self::Belt => Hull::belt(),
+            Self::Freezer => Hull::freezer(),
         }
     }
 }
@@ -43,6 +46,7 @@ const STICK: [f32; 2] = [60., 158.];
 enum Action {
     Exit,
     Enter,
+    Exchange,
     Helm,
     Dispatch,
     Page(Deck),
@@ -55,6 +59,7 @@ struct Key(Rect, Action, &'static str);
 #[derive(Default)]
 pub struct Ship {
     pub walk: Walk,
+    board: Option<exchange::Board>,
     stick: Option<(i32, [f32; 2])>,
     look: Option<(i32, [f32; 2])>,
     press: Option<(i32, Option<Port>, Key)>,
@@ -79,7 +84,9 @@ impl Ship {
         }
     }
     pub fn scene(&self) -> Scene {
-        if self.helm.is_some() {
+        if self.helm.as_ref().is_some_and(|h| h.drone().is_some()) {
+            Scene::Freezer
+        } else if self.helm.is_some() {
             Scene::Belt
         } else if self.walk.is_dock() {
             Scene::Dock
@@ -99,6 +106,9 @@ impl Ship {
         })
     }
     pub fn sync(&mut self, screen: Screen) {
+        if screen != Screen::Exchange {
+            self.board = None;
+        }
         if matches!(screen, Screen::Orbit | Screen::Recall | Screen::Helm) {
             self.helm.get_or_insert_with(helm::Helm::default).paused = screen == Screen::Recall;
             return;
@@ -116,13 +126,13 @@ impl Ship {
             _ => (),
         }
     }
-    fn keys(&self, t: &Terminal) -> [Option<Key>; 4] {
+    fn keys(&self, t: &Terminal) -> [Option<Key>; 5] {
         use Action::*;
         use Port::*;
         if self.walk.is_dock() {
             return self.dock_keys(t);
         }
-        let mut keys = [Some(Key(EXIT, Exit, "< В ДОК")), None, None, None];
+        let mut keys = [Some(Key(EXIT, Exit, "< В ДОК")), None, None, None, None];
         let book = &t.payroll.book;
         let port = self.walk.nearest();
         if book.pending() {
@@ -181,6 +191,9 @@ impl Ship {
                 (Page(Deck::Report), "АКТ ВОЗВРАТА")
             }
             Some(Bath) => (Page(Deck::Journal(book.done())), "ЖУРНАЛ"),
+            Some(Mess) if !t.payroll.meal && t.payroll.market.vouchers > 0 => {
+                (Meal, "СУП ПО ТАЛОНУ")
+            }
             Some(Mess) if !t.payroll.meal => (Meal, "СУП / 120 КР"),
             _ => return keys,
         };
@@ -194,6 +207,9 @@ impl Ship {
         })
     }
     pub fn cancel(&mut self) {
+        if let Some(b) = &mut self.board {
+            b.cancel();
+        }
         if let Some(h) = &mut self.helm {
             h.cancel();
         }
@@ -203,6 +219,9 @@ impl Ship {
         self.denied = false;
     }
     pub fn tick(&mut self) -> bool {
+        if self.board.is_some() {
+            return false;
+        }
         if let Some(h) = &mut self.helm {
             h.tick();
             return false;
@@ -219,6 +238,10 @@ impl Ship {
         }
         if let Some(h) = &mut self.helm {
             h.down(t, id, p);
+            return;
+        }
+        if let Some(b) = &mut self.board {
+            b.down(id, p);
             return;
         }
         if let Some(k) = self.hit(t, p) {
@@ -254,6 +277,10 @@ impl Ship {
         }
     }
     pub fn up(&mut self, t: &mut Terminal, id: i32, p: [f32; 2]) {
+        if let Some(b) = &mut self.board {
+            b.up(t, id, p);
+            return;
+        }
         if let Some(h) = &mut self.helm {
             h.up(t, id, p);
             return;
@@ -276,6 +303,10 @@ impl Ship {
         match k.1 {
             Action::Exit => {
                 t.back();
+            }
+            Action::Exchange => {
+                self.board = Some(exchange::Board::new(&t.payroll.market));
+                t.screen = Screen::Exchange;
             }
             Action::Helm => {
                 t.screen = Screen::Helm;
@@ -316,6 +347,10 @@ impl Ship {
             return;
         }
         let mut p = Paint(pixels);
+        if let Some(b) = &self.board {
+            b.overlay(t, &mut p);
+            return;
+        }
         if let Some(h) = &self.helm {
             h.overlay(t, &mut p);
             return;
@@ -422,6 +457,9 @@ impl Ship {
                 ),
                 Some(Port::Mess) if self.denied => "МАЛО КР / ПРОВЕРЬ ОРУЖИЕ".into(),
                 Some(Port::Mess) if t.payroll.meal => "СУП ОПЛАЧЕН НА ОДИН РЕЙС".into(),
+                Some(Port::Mess) if t.payroll.market.vouchers > 0 => {
+                    format!("ТАЛОНЫ КЛИНИКИ / {}", t.payroll.market.vouchers)
+                }
                 Some(Port::Mess) => "ДЫХАНИЕ +25% НА ОДИН РЕЙС".into(),
                 Some(Port::Rack) => format!("СВЯЗЬ С ДЕЖУРНЫМИ {}/6", t.payroll.book.links()),
                 Some(Port::Hatch) => "ШЛЮЗ / ПРОВЕРИТЬ НАРЯД".into(),

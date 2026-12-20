@@ -3,6 +3,7 @@ pub mod belt;
 pub mod drill;
 mod drill_navigation;
 mod drill_squad;
+pub mod night;
 pub mod ship;
 pub mod story;
 use wolf_engine::{Arena, BodyPart, BrainState, Cell, HostileBrain, Operator, Vec2};

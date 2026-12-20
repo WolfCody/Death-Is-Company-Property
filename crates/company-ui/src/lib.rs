@@ -37,6 +37,7 @@ pub enum Screen {
     #[default]
     Terminal,
     Dock,
+    Exchange,
     Helm,
     Orbit,
     Recall,
@@ -382,6 +383,7 @@ impl Terminal {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
                         Screen::Suit
+                        | Screen::Exchange
                         | Screen::Helm
                         | Screen::Orbit
                         | Screen::Recall
@@ -417,6 +419,7 @@ impl Terminal {
             Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
             Screen::Bridge(page) => self.bridge_back(page),
             Screen::Dock => Screen::Terminal,
+            Screen::Exchange => Screen::Dock,
             Screen::Helm => Screen::Walk,
             Screen::Orbit => Screen::Recall,
             Screen::Recall => Screen::Orbit,
@@ -454,7 +457,8 @@ impl Terminal {
         c.text(27, 11, "DIC/P  //  WOLF ENGINE", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
-            Screen::Helm
+            Screen::Exchange
+            | Screen::Helm
             | Screen::Orbit
             | Screen::Recall
             | Screen::Dock
