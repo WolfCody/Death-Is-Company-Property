@@ -445,14 +445,12 @@ impl Drill {
     }
 
     pub fn targets(&self) -> impl Iterator<Item = (f32, f32, bool)> + '_ {
-        self.squad
-            .team
-            .iter()
+        self.enemy_frames()
             .map(|a| (a.pos.x, a.pos.y, a.health > 0))
     }
 
     pub fn enemy_frames(&self) -> impl Iterator<Item = EnemyFrame> + '_ {
-        self.squad.team.iter().copied()
+        self.squad.team[..self.squad.active].iter().copied()
     }
 
     pub fn health(&self) -> u8 {
@@ -512,16 +510,14 @@ impl Drill {
     pub fn nearest_hostile(&self) -> Option<(f32, u16)> {
         let view = self.view();
         let eye = Vec2::new(view.x, view.y);
-        self.squad
-            .team
-            .iter()
+        self.enemy_frames()
             .filter(|a| a.health > 0)
             .map(|a| ((a.eye() - eye).length(), a.health))
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     pub fn kills(&self) -> u8 {
-        self.squad.team.len() as u8 - self.hostile_count()
+        self.squad.active as u8 - self.hostile_count()
     }
 
     pub fn weapon_warnings(&self) -> (bool, bool) {
@@ -579,7 +575,7 @@ impl Drill {
         let pitch = view.pitch.tan();
         let mut nearest = None;
         let mut best = limit;
-        for (i, target) in self.squad.team.iter().enumerate() {
+        for (i, target) in self.enemy_frames().enumerate() {
             if target.health == 0 {
                 continue;
             }

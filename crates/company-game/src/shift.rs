@@ -1,6 +1,8 @@
 //! Contract 001. All distances refer to the live physics body.
 use super::{Drill, SPAWN};
+use crate::story::{Decision, Ending, Flight, Logbook, Order};
 use wolf_engine::{noon::Site, Vec2};
+pub const ADVANCE: i64 = 240;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
@@ -35,17 +37,23 @@ pub const ITEMS: [Item; 5] = [
         price: 110,
     },
 ];
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payroll {
     pub cash: i64,
     pub debt: i64,
     sold: [u8; 3],
     pub site: Site,
     closed: u64,
+    pub book: Logbook,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Manifest {
     run: u64,
+    assignment: Option<(Flight, Order)>,
+    signal_until: f32,
+    canteen_call: bool,
+    step: u8,
+    worked: u8,
     site: Site,
     rifle: Option<usize>,
     balance: i64,
@@ -60,43 +68,108 @@ pub struct Receipt {
     pub lost: bool,
     pub gross: i64,
     pub paid: i64,
+    pub expenses: i64,
+    pub fulfilled: bool,
+}
+impl Default for Payroll {
+    fn default() -> Self {
+        Self {
+            cash: ADVANCE,
+            debt: 0,
+            sold: [0; 3],
+            site: Site::Noon,
+            closed: 0,
+            book: Logbook::default(),
+        }
+    }
 }
 impl Payroll {
+    pub fn depart(&self, flight: Flight, gun: Option<Supply>) -> Option<Drill> {
+        if self.book.pending() {
+            return None;
+        }
+        let order = self.book.order(flight)?;
+        let mut d = self.launch_site(order.site);
+        d.squad.active = order.guards;
+        let m = d.shift.as_mut()?;
+        m.assignment = Some((flight, order));
+        m.canteen_call = flight == Flight::Story && self.book.done() == 0;
+        m.missing = self.book.sold[flight as usize];
+        if let Some(gun) = gun {
+            if !Supply::GUNS.contains(&gun) || !d.buy(gun) {
+                return None;
+            }
+        }
+        Some(d)
+    }
+    fn credit(&mut self, gross: i64) -> i64 {
+        let paid = self.debt.min(gross);
+        self.debt -= paid;
+        self.cash = self.cash.saturating_add(gross - paid);
+        paid
+    }
+    pub fn decide(&mut self, choice: Decision) -> Option<Receipt> {
+        let gross = self.book.decide(choice)?;
+        if choice == Decision::Sign(Ending::Weight) {
+            self.debt = 0;
+        }
+        let paid = self.credit(gross);
+        Some(Receipt {
+            lost: false,
+            gross,
+            paid,
+            expenses: 0,
+            fulfilled: true,
+        })
+    }
+
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON2\n{} {} {} {} {} {} {}\n",
+            "NOON3\n{} {} {} {} {} {} {}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
             self.sold[1],
             self.sold[2],
             self.closed,
-            self.site.index()
+            self.site.index(),
+            self.book.encode()
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
         let mut f = raw.split_whitespace();
         let version = f.next()?;
-        let cash = f.next()?.parse().ok()?;
+        let cash = f.next()?.parse::<i64>().ok()?;
         let debt = f.next()?.parse().ok()?;
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            "NOON2" => (
+            "NOON2" | "NOON3" => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
             ),
             _ => return None,
         };
+        let book = if version == "NOON3" {
+            Logbook::decode(&mut f)?
+        } else {
+            Logbook::default()
+        };
         (cash >= 0
+            && site.index() < 3
             && debt >= 0
             && sold.iter().all(|&v| v < 32)
             && closed < u64::MAX
             && f.next().is_none())
         .then_some(Self {
-            cash,
+            cash: if version == "NOON3" {
+                cash
+            } else {
+                cash.saturating_add(ADVANCE)
+            },
+            book,
             debt,
             sold,
             closed,
@@ -111,7 +184,12 @@ impl Payroll {
             shift: Some(Manifest {
                 run: self.closed + 1,
                 site,
-                missing: self.sold[site.index()],
+                missing: self.sold.get(site.index()).copied().unwrap_or_default(),
+                assignment: None,
+                signal_until: 0.,
+                canteen_call: false,
+                step: 0,
+                worked: 0,
                 rifle: None,
                 balance: self.cash,
                 bought: 0,
@@ -148,24 +226,36 @@ impl Payroll {
             return None;
         }
         self.closed = m.run;
+        let expenses = self.cash - m.balance;
+        let fulfilled = !lost && d.fulfilled();
         self.cash = m.balance;
         let gross = if lost {
             self.debt = self.debt.saturating_add(450);
             0
         } else {
-            self.sold[m.site.index()] |= m.bag;
-            self.site = m.site.next();
+            if let Some((flight, _)) = m.assignment {
+                self.book.finish(flight, m.bag, fulfilled);
+            } else if let Some(slot) = self.sold.get_mut(m.site.index()) {
+                *slot |= m.bag;
+                self.site = m.site.next();
+            }
             d.cargo()
         };
-        let paid = self.debt.min(gross);
-        self.debt -= paid;
-        self.cash = self.cash.saturating_add(gross - paid);
-        Some(Receipt { lost, gross, paid })
+        let paid = self.credit(gross);
+        Some(Receipt {
+            lost,
+            gross,
+            paid,
+            expenses,
+            fulfilled,
+        })
     }
 }
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Action {
     Take(usize),
+    Work(usize, bool),
+    Locked,
     Dock,
     Recover(usize),
 }
@@ -217,6 +307,7 @@ pub enum Supply {
     Ammo,
 }
 impl Supply {
+    pub const GUNS: [Self; 3] = [Self::Rifle, Self::Carbine, Self::Marksman];
     pub const ALL: [Self; 5] = [
         Self::Rifle,
         Self::Carbine,
@@ -298,7 +389,35 @@ impl Drill {
     pub fn station(&self) -> Option<(Vec2, u8)> {
         self.shift
             .as_ref()
-            .map(|m| (self.player.position, m.missing | m.bag))
+            .map(|m| (self.player.position, m.missing | m.bag | m.worked))
+    }
+    pub fn guide_powered(&self) -> bool {
+        self.shift
+            .as_ref()
+            .is_some_and(|m| (m.bag | m.missing) & 1 == 0)
+    }
+    pub fn objective(&self) -> Option<(usize, bool)> {
+        let m = self.shift.as_ref()?;
+        m.assignment?.1.task.next(m.step)
+    }
+    pub fn signal(&self) -> Option<[&'static str; 2]> {
+        let m = self.shift.as_ref()?;
+        if self.elapsed() >= m.signal_until {
+            return None;
+        }
+        let (_, order) = m.assignment?;
+        if self.fulfilled() {
+            Some(order.signal)
+        } else if m.canteen_call {
+            Some(["РАЯ: КТО ВКЛЮЧИЛ СВЕТ?", "ПОДОЙДИ К РАЗДАЧЕ."])
+        } else {
+            Some(["УЗЕЛ ПРОВЕРЕН.", "СЛЕДУЙ К РАМКЕ."])
+        }
+    }
+    pub fn fulfilled(&self) -> bool {
+        self.shift
+            .as_ref()
+            .is_some_and(|m| m.assignment.is_some() && self.objective().is_none())
     }
     pub fn cargo(&self) -> i64 {
         self.shift.as_ref().map_or(0, |m| {
@@ -309,11 +428,18 @@ impl Drill {
                 .map(|(_, v)| v.price)
                 .sum::<i64>()
                 + i64::from(m.recovered.count_ones()) * 180
+                + match m.assignment {
+                    Some((Flight::Ferry | Flight::Tanker, order)) if self.fulfilled() => {
+                        order.price
+                    }
+                    _ => 0,
+                }
         })
     }
     pub fn action(&self) -> Option<Action> {
         let (p, missing) = self.station()?;
-        if self.health() == 0 || self.shift.as_ref()?.returned {
+        let manifest = self.shift.as_ref()?;
+        if self.health() == 0 || manifest.returned {
             return None;
         }
         let near = |q| p.distance(q) <= 1.15 && self.arena.line_clear(p, q);
@@ -325,11 +451,22 @@ impl Drill {
             .into_iter()
             .enumerate()
             .find(|(i, v)| missing & (1 << i) == 0 && near(*v))
-            .map(|(i, _)| Action::Take(i))
+            .map(|(i, _)| {
+                if let Some((next, scan)) = self.objective() {
+                    if i == next {
+                        return Action::Work(i, scan);
+                    }
+                    if manifest
+                        .assignment
+                        .is_some_and(|(_, order)| order.task.mask() & (1 << i) != 0)
+                    {
+                        return Action::Locked;
+                    }
+                }
+                Action::Take(i)
+            })
             .or_else(|| {
-                self.squad
-                    .team
-                    .iter()
+                self.enemy_frames()
                     .enumerate()
                     .find(|(_, a)| a.health == 0 && a.down > 0.9 && !a.looted && near(a.pos))
                     .map(|(i, _)| Action::Recover(i))
@@ -339,6 +476,16 @@ impl Drill {
         if let (Some(a), Some(m)) = (self.action(), self.shift.as_mut()) {
             match a {
                 Action::Dock => m.returned = true,
+                Action::Locked => {}
+                Action::Work(i, _) => {
+                    m.signal_until = self.squad.time + 6.;
+                    m.step += 1;
+                    if matches!(m.assignment, Some((Flight::Story, _))) {
+                        m.worked |= 1 << i;
+                    } else {
+                        m.bag |= 1 << i;
+                    }
+                }
                 Action::Take(i) => m.bag |= 1 << i,
                 Action::Recover(i) => {
                     let a = &mut self.squad.team[i];
@@ -446,7 +593,7 @@ mod tests {
         assert!(Payroll::decode("NOON1 -1 0 0 0").is_none());
         assert!(Payroll::decode("NOON1 1 0 32 0").is_none());
         let old = Payroll::decode("NOON1 80 0 1 1").unwrap();
-        assert_eq!(old.cash, 80);
+        assert_eq!(old.cash, 80 + ADVANCE);
         assert_eq!(old.sold, [1, 0, 0]);
     }
     #[test]
@@ -509,7 +656,7 @@ mod tests {
         assert_eq!(d.health(), 0);
         assert!(pay.settle(&d).unwrap().lost);
         assert!(pay.settle(&d).is_none());
-        assert_eq!((pay.debt, pay.cash), (450, 0));
+        assert_eq!((pay.debt, pay.cash), (450, ADVANCE));
         let mut d = pay.launch();
         for v in ITEMS {
             d.player.position = v.pos;
@@ -519,10 +666,189 @@ mod tests {
         d.interact();
         assert_eq!(pay.settle(&d).unwrap().paid, 450);
         assert!(pay.settle(&d).is_none());
-        assert_eq!((pay.debt, pay.cash), (0, 200));
+        assert_eq!((pay.debt, pay.cash), (0, ADVANCE + 200));
         let mut d = pay.launch();
         d.player.position = ITEMS[0].pos;
         d.interact();
         assert_eq!(d.cargo(), 0);
+    }
+}
+
+#[cfg(test)]
+mod voyage_tests {
+    use super::*;
+    use crate::story::JOBS;
+
+    fn complete(pay: &mut Payroll, flight: Flight) -> Receipt {
+        let mut d = pay.depart(flight, None).unwrap();
+        let order = pay.book.order(flight).unwrap();
+        assert_eq!(d.enemy_frames().count(), order.guards);
+        assert_eq!(d.kills(), 0);
+        for step in 0..2 {
+            let Some((i, scan)) = order.task.next(step) else {
+                break;
+            };
+            d.player.position = order.site.loot()[i];
+            assert!(d.arena.walkable(d.player.position));
+            assert_eq!(d.action(), Some(Action::Work(i, scan)));
+            d.interact();
+            assert!(d.action().is_none());
+        }
+        assert!(d.fulfilled());
+        assert_eq!(d.signal(), Some(order.signal));
+        assert!(pay.settle(&d).is_none());
+        d.player.position = SPAWN;
+        d.interact();
+        let receipt = pay.settle(&d).unwrap();
+        assert!(receipt.fulfilled);
+        assert!(pay.settle(&d).is_none());
+        *pay = Payroll::decode(&pay.encode()).unwrap();
+        receipt
+    }
+
+    #[test]
+    fn all_orders_survive_restart_and_each_final_deed_requires_its_own_evidence() {
+        for ending in Ending::ALL {
+            let mut pay = Payroll::default();
+            for n in 1..=JOBS.len() {
+                assert_eq!(pay.book.done(), n - 1);
+                let keep = match ending {
+                    Ending::Weight => false,
+                    Ending::Relief => n == 4,
+                    Ending::Port => true,
+                    Ending::Freedom => n == 16,
+                };
+                if matches!(n, 21 | 23) {
+                    assert_eq!(
+                        pay.book.order(Flight::Story).unwrap().guards == 0,
+                        ending == Ending::Port
+                    );
+                }
+                if n == 22 {
+                    assert_eq!(
+                        pay.book.order(Flight::Story).unwrap().guards,
+                        if ending == Ending::Port { 1 } else { 3 }
+                    );
+                }
+                let before = pay.cash;
+                assert_eq!(complete(&mut pay, Flight::Story).gross, 0);
+                assert!(pay.book.pending());
+                assert!(pay.depart(Flight::Ferry, None).is_none());
+                let choice = if n == JOBS.len() {
+                    assert!(pay.decide(Decision::Sell).is_none());
+                    if ending != Ending::Port {
+                        assert!(pay.decide(Decision::Sign(Ending::Port)).is_none());
+                    }
+                    if ending != Ending::Freedom {
+                        assert!(pay.decide(Decision::Sign(Ending::Freedom)).is_none());
+                    }
+                    if ending == Ending::Weight {
+                        assert!(pay.decide(Decision::Sign(Ending::Relief)).is_none());
+                    }
+                    Decision::Sign(ending)
+                } else if keep {
+                    Decision::Keep
+                } else {
+                    Decision::Sell
+                };
+                pay.decide(choice).unwrap();
+                assert!(pay.decide(choice).is_none());
+                assert_eq!(pay.cash, before + if keep { 0 } else { JOBS[n - 1].price });
+                pay = Payroll::decode(&pay.encode()).unwrap();
+            }
+            assert_eq!(pay.book.ending(), Some(ending));
+            assert!(pay.depart(Flight::Story, None).is_none());
+            assert!(complete(&mut pay, Flight::Ferry).gross > 0);
+        }
+    }
+
+    #[test]
+    fn wreck_remembers_partial_salvage_and_only_replaces_its_own_signal() {
+        let mut pay = Payroll::default();
+        let mut d = pay.depart(Flight::Ferry, None).unwrap();
+        for _ in 0..120 {
+            d.step(Default::default(), 1. / 120.);
+        }
+        assert_eq!(d.hostile_count(), 0);
+        d.player.position = Site::Ferry.loot()[0];
+        d.interact();
+        d.player.position = SPAWN;
+        d.interact();
+        assert!(!d.guide_powered());
+        assert_eq!(pay.settle(&d).unwrap().gross, 80);
+        pay = Payroll::decode(&pay.encode()).unwrap();
+        assert_eq!(
+            pay.depart(Flight::Ferry, None)
+                .unwrap()
+                .station()
+                .unwrap()
+                .1,
+            1
+        );
+        assert_eq!(
+            pay.depart(Flight::Story, None)
+                .unwrap()
+                .station()
+                .unwrap()
+                .1,
+            0
+        );
+        assert_eq!(complete(&mut pay, Flight::Ferry).gross, 160 + 70);
+        assert_eq!(pay.book.serial(Flight::Ferry), 2);
+        assert_eq!(pay.book.serial(Flight::Tanker), 1);
+        assert_eq!(pay.book.done(), 0);
+        assert_eq!(
+            pay.depart(Flight::Ferry, None)
+                .unwrap()
+                .station()
+                .unwrap()
+                .1,
+            0
+        );
+        assert_eq!(complete(&mut pay, Flight::Tanker).gross, 110 + 190);
+    }
+
+    #[test]
+    fn death_after_scan_or_pickup_drops_evidence_and_charges_supplies_once() {
+        let mut pay = Payroll::default();
+        let mut d = pay.depart(Flight::Story, Some(Supply::Marksman)).unwrap();
+        assert_eq!(d.weapon_name(), "L12");
+        d.player.position = ITEMS[1].pos;
+        assert_eq!(d.action(), Some(Action::Locked));
+        d.interact();
+        assert_eq!(d.cargo(), 0);
+        for i in [0, 1] {
+            d.player.position = ITEMS[i].pos;
+            d.interact();
+        }
+        assert!(d.fulfilled());
+        d.squad.patient.wound(0, 1000., 1);
+        let r = pay.settle(&d).unwrap();
+        assert!(r.lost && !r.fulfilled && r.expenses == 210);
+        assert_eq!((pay.cash, pay.debt), (30, 450));
+        assert!(!pay.book.pending());
+        assert!(pay.depart(Flight::Story, Some(Supply::Carbine)).is_none());
+        complete(&mut pay, Flight::Story);
+        assert_eq!(pay.decide(Decision::Sell).unwrap().paid, 240);
+        assert_eq!((pay.cash, pay.debt), (30, 210));
+    }
+
+    #[test]
+    fn migration_pays_one_advance_and_rejects_impossible_logbooks() {
+        let p = Payroll::decode("NOON2 15 80 31 31 31 15 2").unwrap();
+        assert_eq!((p.cash, p.debt), (255, 80));
+        assert_eq!(
+            p.depart(Flight::Story, None).unwrap().objective(),
+            Some((0, true))
+        );
+        assert_eq!(Payroll::decode(&p.encode()), Some(p));
+        for tail in [
+            "25 0 0 0 0 0 0 0 0",
+            "0 1 0 0 0 0 0 0 0",
+            "0 0 0 0 2 0 0 0 0",
+            "0 0 1 3 0 0 0 0 0",
+        ] {
+            assert!(Payroll::decode(&format!("NOON3 1 0 0 0 0 0 0 {tail}")).is_none());
+        }
     }
 }

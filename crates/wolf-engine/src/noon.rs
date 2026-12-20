@@ -86,20 +86,80 @@ const REPAIR: &[[usize; 4]] = &[
     [19, 21, 26, 22],
     [12, 23, 15, 25],
 ];
+// Evacuation ferry. Paired cabins sit either side of a central aisle.
+// The continuous aft wall forces a detour through the luggage bays.
+const FERRY: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [1, 1, 6, 4],
+    [21, 1, 26, 4],
+    [9, 1, 10, 6],
+    [17, 1, 18, 6],
+    [3, 7, 11, 8],
+    [16, 7, 24, 8],
+    [7, 8, 8, 11],
+    [19, 8, 20, 11],
+    [3, 12, 11, 13],
+    [16, 12, 24, 13],
+    [7, 13, 8, 16],
+    [19, 13, 20, 16],
+    [3, 17, 11, 18],
+    [16, 17, 24, 18],
+    [9, 19, 18, 20],
+    [1, 22, 6, 25],
+    [21, 22, 26, 25],
+    [11, 22, 16, 23],
+];
+// An ice carrier with two cylindrical tank banks and a split return line.
+const TANKER: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [1, 1, 8, 4],
+    [19, 1, 26, 4],
+    [11, 5, 16, 6],
+    [5, 7, 9, 13],
+    [4, 8, 10, 12],
+    [18, 7, 22, 13],
+    [17, 8, 23, 12],
+    [12, 9, 15, 16],
+    [1, 14, 6, 15],
+    [21, 14, 26, 15],
+    [5, 16, 9, 22],
+    [4, 17, 10, 21],
+    [18, 16, 22, 22],
+    [17, 17, 23, 21],
+    [12, 19, 15, 21],
+    [1, 23, 5, 25],
+    [22, 23, 26, 25],
+];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Site {
     #[default]
     Noon,
     Cargo,
     Repair,
+    Ferry,
+    Tanker,
 }
 impl Site {
-    pub const ALL: [Self; 3] = [Self::Noon, Self::Cargo, Self::Repair];
+    pub const ALL: [Self; 5] = [
+        Self::Noon,
+        Self::Cargo,
+        Self::Repair,
+        Self::Ferry,
+        Self::Tanker,
+    ];
     pub const fn index(self) -> usize {
         match self {
             Self::Noon => 0,
             Self::Cargo => 1,
             Self::Repair => 2,
+            Self::Ferry => 3,
+            Self::Tanker => 4,
         }
     }
     pub fn next(self) -> Self {
@@ -110,6 +170,8 @@ impl Site {
             Self::Noon => "NOON",
             Self::Cargo => "HOLD 06",
             Self::Repair => "DRYDOCK",
+            Self::Ferry => "FERRY",
+            Self::Tanker => "TANKER",
         }
     }
     fn walls(self) -> &'static [[usize; 4]] {
@@ -117,10 +179,26 @@ impl Site {
             Self::Noon => WALLS,
             Self::Cargo => CARGO,
             Self::Repair => REPAIR,
+            Self::Ferry => FERRY,
+            Self::Tanker => TANKER,
         }
     }
     pub const fn loot(self) -> [Vec2; 5] {
         match self {
+            Self::Ferry => [
+                Vec2::new(13.5, 6.5),
+                Vec2::new(22.5, 10.5),
+                Vec2::new(4.5, 15.5),
+                Vec2::new(8.5, 22.5),
+                Vec2::new(18.5, 23.5),
+            ],
+            Self::Tanker => [
+                Vec2::new(10.5, 5.5),
+                Vec2::new(24.5, 10.5),
+                Vec2::new(7.5, 14.5),
+                Vec2::new(2.5, 20.5),
+                Vec2::new(13.5, 23.5),
+            ],
             Self::Noon => LOOT,
             Self::Cargo => [
                 Vec2::new(13.5, 6.5),
@@ -140,6 +218,18 @@ impl Site {
     }
     pub const fn guards(self) -> [Vec2; 4] {
         match self {
+            Self::Ferry => [
+                Vec2::new(13.5, 11.5),
+                Vec2::new(5.5, 10.5),
+                Vec2::new(23.5, 15.5),
+                Vec2::new(17.5, 22.5),
+            ],
+            Self::Tanker => [
+                Vec2::new(13.5, 7.5),
+                Vec2::new(3.5, 12.5),
+                Vec2::new(23.5, 16.5),
+                Vec2::new(12.5, 22.5),
+            ],
             Self::Noon => [
                 Vec2::new(12.5, 12.5),
                 Vec2::new(6.5, 14.5),
@@ -163,6 +253,16 @@ impl Site {
     fn palette(self) -> (C, C, C) {
         match self {
             Self::Noon => (GREY, TRIM, LIGHT),
+            Self::Ferry => (
+                [0.29, 0.32, 0.28, 0.635],
+                [0.16, 0.6, 0.42, 0.635],
+                [0.53, 1., 0.78, 0.641],
+            ),
+            Self::Tanker => (
+                [0.21, 0.17, 0.22, 0.635],
+                [0.72, 0.24, 0.16, 0.635],
+                [1., 0.37, 0.22, 0.641],
+            ),
             Self::Cargo => (
                 [0.26, 0.22, 0.18, 0.635],
                 [0.72, 0.54, 0.15, 0.635],
@@ -176,7 +276,8 @@ impl Site {
         }
     }
     pub fn grid(self) -> &'static [bool] {
-        static GRIDS: [OnceLock<Vec<bool>>; 3] = [const { OnceLock::new() }; 3];
+        static GRIDS: [OnceLock<Vec<bool>>; Site::ALL.len()] =
+            [const { OnceLock::new() }; Site::ALL.len()];
         GRIDS[self.index()].get_or_init(|| {
             let mut v = vec![false; WIDTH * HEIGHT];
             for &[x, y, r, b] in self.walls() {
@@ -187,12 +288,55 @@ impl Site {
             v
         })
     }
+    /// Cell-centre guide for the wrist display. Flood once from each of the
+    /// five work points and the dock, never allocate per rendered frame.
+    pub fn guide(self, from: Vec2, target: Option<usize>) -> impl Iterator<Item = (usize, usize)> {
+        use crate::guntest_map::SPAWN;
+        use std::collections::VecDeque;
+        type Field = OnceLock<Vec<usize>>;
+        static ROUTES: [[Field; 6]; Site::ALL.len()] =
+            [const { [const { OnceLock::new() }; 6] }; Site::ALL.len()];
+        let target = target.filter(|&i| i < 5);
+        let field = ROUTES[self.index()][target.unwrap_or(5)].get_or_init(|| {
+            let grid = self.grid();
+            let mut next = vec![usize::MAX; grid.len()];
+            let origin = target.map_or(SPAWN.1 * WIDTH + SPAWN.0, |i| {
+                let v = self.loot()[i];
+                v.y as usize * WIDTH + v.x as usize
+            });
+            let mut queue = VecDeque::from([origin]);
+            next[origin] = origin;
+            // Every deck is enclosed by solid edge cells.
+            while let Some(i) = queue.pop_front() {
+                for j in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
+                    if !grid[j] && next[j] == usize::MAX {
+                        next[j] = i;
+                        queue.push_back(j);
+                    }
+                }
+            }
+            next
+        });
+        let mut cell = (from.y as usize)
+            .saturating_mul(WIDTH)
+            .saturating_add(from.x as usize);
+        std::iter::from_fn(move || {
+            let n = *field.get(cell)?;
+            if n == cell || n == usize::MAX {
+                return None;
+            }
+            cell = n;
+            Some((n % WIDTH, n / WIDTH))
+        })
+    }
     pub fn faces(self) -> &'static [Face] {
-        static FACES: [OnceLock<Vec<Face>>; 3] = [const { OnceLock::new() }; 3];
+        static FACES: [OnceLock<Vec<Face>>; Site::ALL.len()] =
+            [const { OnceLock::new() }; Site::ALL.len()];
         FACES[self.index()].get_or_init(|| make_faces(self))
     }
     pub fn loot_faces(self, missing: u8) -> impl Iterator<Item = &'static Face> {
-        static MODELS: [OnceLock<[Vec<Face>; 5]>; 3] = [const { OnceLock::new() }; 3];
+        static MODELS: [OnceLock<[Vec<Face>; 5]>; Site::ALL.len()] =
+            [const { OnceLock::new() }; Site::ALL.len()];
         MODELS[self.index()]
             .get_or_init(|| std::array::from_fn(|i| make_loot(i, self.loot()[i])))
             .iter()
@@ -278,6 +422,41 @@ fn make_faces(site: Site) -> Vec<Face> {
     box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
     match site {
         Site::Noon => {}
+        Site::Ferry => {
+            for y in (4..19).step_by(2) {
+                let y = y as f32;
+                for x in [11.8, 14.8] {
+                    box_faces(&mut f, [x, y, 0.003], [x + 0.4, y + 1.3, 0.01], lamp);
+                }
+            }
+            for y in [7., 12., 17.] {
+                for x in [4., 8., 17., 21.] {
+                    box_faces(&mut f, [x, y - 0.02, 1.1], [x + 2., y + 1.02, 1.6], DARK);
+                    box_faces(&mut f, [x, y - 0.03, 1.58], [x + 2., y + 1.03, 1.62], trim);
+                }
+            }
+        }
+        Site::Tanker => {
+            for x in [7., 20.] {
+                for y in [10., 19.] {
+                    for z in [0.65, 1.9, 2.22] {
+                        box_faces(
+                            &mut f,
+                            [x - 3.02, y - 2.02, z],
+                            [x + 3.02, y + 2.02, z + 0.12],
+                            trim,
+                        );
+                        box_faces(
+                            &mut f,
+                            [x - 2.02, y - 3.02, z],
+                            [x + 2.02, y + 3.02, z + 0.12],
+                            trim,
+                        );
+                    }
+                }
+                box_faces(&mut f, [x - 0.3, 1., 2.94], [x + 0.3, 25., 3.18], trim);
+            }
+        }
         Site::Cargo => {
             // Cargo racks are the tall collision blocks; labels and lanes differ.
             for y in [8., 13., 18., 22.] {
@@ -378,6 +557,15 @@ mod tests {
             }
             for p in site.loot().into_iter().chain(site.guards()) {
                 assert!(visited[p.y as usize * WIDTH + p.x as usize]);
+            }
+            for (i, p) in site.loot().into_iter().enumerate() {
+                let start = Vec2::new(13.5, 2.5);
+                assert_eq!(
+                    site.guide(start, Some(i)).last(),
+                    Some((p.x as usize, p.y as usize))
+                );
+                assert_eq!(site.guide(p, None).last(), Some(crate::guntest_map::SPAWN));
+                assert!(site.guide(start, Some(i)).all(|(x, y)| !g[y * WIDTH + x]));
             }
             assert!(site.faces().len() > 100);
             assert_eq!(site.loot_faces(31).count(), 0);

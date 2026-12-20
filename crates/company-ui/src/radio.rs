@@ -387,6 +387,10 @@ mod tests {
         assert!(t.back());
         assert!(t.back());
         tap(&mut t, 110, 150);
+        assert_eq!(t.screen(), Screen::Bridge(crate::Deck::Home));
+        tap(&mut t, 55, 155);
+        tap(&mut t, 282, 212);
+        tap(&mut t, 282, 212);
         assert_eq!(t.screen(), Screen::Drill);
     }
 
