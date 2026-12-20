@@ -35,7 +35,6 @@ struct Flight {
     side: V3,
     up: V3,
     length: f32,
-    duration: f32,
 }
 
 impl Trace {
@@ -63,8 +62,6 @@ impl Trace {
             side,
             up: cross(side, axis),
             length,
-            // Deliberately readable in-game timing, not a physical velocity.
-            duration: (length * 0.004).clamp(0.022, 0.092),
         })
     }
 
@@ -73,8 +70,8 @@ impl Trace {
     pub fn visual_triangles(self, mut emit: impl FnMut([V3; 3], Color)) {
         let Some(f) = self.flight() else { return };
         let point = |distance: f32| add(self.from, f.axis, distance);
-        let front = f.length * (self.age / f.duration).clamp(0., 1.);
-        let post = (self.age - f.duration).max(0.);
+        let front = f.length;
+        let post = if self.impact { self.age } else { 0. };
         if post < AFTERGLOW && front > 0.001 {
             let fade = 1. - post / AFTERGLOW;
             let shank = (front - 0.045).max(0.);
@@ -92,7 +89,7 @@ impl Trace {
                 emit([a, c, d], [237, 148, 57, 255]);
                 emit([a, d, b], [237, 148, 57, 255]);
             }
-            if self.age < f.duration {
+            if !self.impact {
                 // Stylized slender copper projectile: no casing in flight.
                 let base = point((front - 0.069).max(0.));
                 let tip = point(front);
@@ -111,7 +108,7 @@ impl Trace {
                 }
             }
         }
-        if self.impact && self.age >= f.duration && post < 0.065 {
+        if self.impact && post < 0.065 {
             let t = post / 0.065;
             let c = if self.struck_target {
                 [152, 191, 170, 255]
@@ -159,10 +156,9 @@ mod tests {
             )
         };
         for range in [1., 6., 40.] {
-            let duration = trace(range, 0., false).flight().unwrap().duration;
-            let head = |fraction| extent(trace(range, duration * fraction, false)).1;
+            let head = |fraction| extent(trace(range * fraction, 0., false)).1;
             assert!(head(0.75) > head(0.25));
-            let (back, front) = extent(trace(range, duration * 0.75, false));
+            let (back, front) = extent(trace(range * 0.75, 0., false));
             assert!(back >= 0. && front < range && front - back <= MAX_TAIL + 0.046);
         }
     }
@@ -170,22 +166,18 @@ mod tests {
     #[test]
     fn contact_replaces_the_head_and_invalid_packets_never_emit() {
         let start = trace(8., 0., true);
-        let duration = start.flight().unwrap().duration;
+
         let airborne = triangles(Trace {
-            age: duration - 0.002,
+            impact: false,
             ..start
         });
         let contact = triangles(Trace {
-            age: duration + 0.002,
+            age: 0.002,
             ..start
         });
         assert!(airborne.len() > contact.len());
         assert!(contact.iter().flatten().all(|p| p[0] <= 8.001));
-        assert!(triangles(Trace {
-            age: duration + 0.07,
-            ..start
-        })
-        .is_empty());
+        assert!(triangles(Trace { age: 0.07, ..start }).is_empty());
         assert!(triangles(trace(0., 0.01, false)).is_empty());
         assert!(triangles(trace(8., f32::NAN, false)).is_empty());
         assert!(triangles(trace(f32::INFINITY, 0.01, false)).is_empty());

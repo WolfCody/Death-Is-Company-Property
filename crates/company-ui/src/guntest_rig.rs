@@ -111,7 +111,13 @@ pub(super) fn emit(
     } else {
         FATIGUES[id]
     };
-    let gun = 1.173 - 0.18 * reload + if firing { 0.023 } else { 0. };
+    let [muzzle, lateral, firing_height] =
+        wolf_engine::guntest_weapon::guard_socket(id, pose.expedition);
+    let gun = if firing {
+        firing_height
+    } else {
+        1.173 - 0.18 * reload
+    };
     for i in [-1., 1.] {
         let step = (stride + 0.04) * i;
         let knee = 0.065 + step * 0.69;
@@ -364,11 +370,6 @@ pub(super) fn emit(
             _ => part(0x835563, [-0.13, 0., 1.32], [0.08, 0.11, 0.09], [0., 0.]),
         }
     }
-    let muzzle = if pose.expedition {
-        [0.84, 0.63, 0.88, 1.02][id]
-    } else {
-        0.84
-    };
     if !pose.looted && ak.is_none() && pose.expedition && id != 0 {
         part(WEB, [0.17, -0.082, gun], [0.12, 0.04, 0.046], [0., 0.]);
         part(BLACK, [0.394, -0.082, gun], [0.153, 0.046, 0.061], [0., 0.]);
@@ -439,13 +440,13 @@ pub(super) fn emit(
     if firing {
         part(
             FLASH,
-            [muzzle + 0.09, -0.082, gun],
+            [muzzle + 0.09, lateral, gun],
             [0.101, 0.027, 0.027],
             [0., 0.],
         );
         part(
             FLASH,
-            [muzzle + 0.041, -0.082, gun],
+            [muzzle + 0.041, lateral, gun],
             [0.03, 0.015, 0.106],
             [0.052, 0.],
         );

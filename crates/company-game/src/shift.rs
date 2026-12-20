@@ -293,7 +293,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON7\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n",
+            "NOON8\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -306,7 +306,9 @@ impl Payroll {
             self.book.encode(),
             self.last.map_or_else(|| "0".into(), Appraisal::encode),
             self.belt.encode(),
-            self.market.encode()
+            self.market.encode(),
+            self.book.relay_save().0,
+            self.book.relay_save().1
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
@@ -317,14 +319,15 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            "NOON2" | "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7" => (
+            "NOON2" | "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7" | "NOON8" => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
             ),
             _ => return None,
         };
-        let (returns, meal) = if matches!(version, "NOON4" | "NOON5" | "NOON6" | "NOON7") {
+        let (returns, meal) = if matches!(version, "NOON4" | "NOON5" | "NOON6" | "NOON7" | "NOON8")
+        {
             (
                 f.next()?.parse::<u64>().ok()?,
                 match f.next()? {
@@ -336,13 +339,16 @@ impl Payroll {
         } else {
             (0, false)
         };
-        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7");
-        let book = if has_book {
+        let has_book = matches!(
+            version,
+            "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7" | "NOON8"
+        );
+        let mut book = if has_book {
             Logbook::decode(&mut f)?
         } else {
             Logbook::default()
         };
-        let last = if matches!(version, "NOON5" | "NOON6" | "NOON7") {
+        let last = if matches!(version, "NOON5" | "NOON6" | "NOON7" | "NOON8") {
             match f.next()? {
                 "0" => None,
                 "1" if closed > 0 => Some(Appraisal::decode(&mut f)?),
@@ -351,16 +357,19 @@ impl Payroll {
         } else {
             None
         };
-        let belt = if matches!(version, "NOON6" | "NOON7") {
+        let belt = if matches!(version, "NOON6" | "NOON7" | "NOON8") {
             Belt::decode(&mut f)?
         } else {
             Belt::default()
         };
-        let market = if version == "NOON7" {
+        let market = if matches!(version, "NOON7" | "NOON8") {
             Market::decode(&mut f)?
         } else {
             Market::default()
         };
+        if version == "NOON8" {
+            book.restore_relay(f.next()?.parse().ok()?, f.next()?.parse().ok()?)?;
+        }
         (cash >= 0
             && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
             && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
@@ -494,7 +503,7 @@ pub enum Action {
 }
 
 use wolf_engine::guntest_weapon::{WeaponSpec, WeaponState, AK102_GAMEPLAY_PROFILE as WF};
-pub const ARMS: [(&str, WeaponSpec, u16); 4] = [
+pub const ARMS: [(&str, WeaponSpec, u16); 5] = [
     ("WF516", WF, 18),
     (
         "C24",
@@ -530,6 +539,11 @@ pub const ARMS: [(&str, WeaponSpec, u16); 4] = [
         },
         34,
     ),
+    (
+        "VK8",
+        wolf_engine::guntest_weapon::SAIGA12_GAMEPLAY_PROFILE,
+        13,
+    ),
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Supply {
@@ -538,15 +552,17 @@ pub enum Supply {
     Marksman,
     Plates,
     Ammo,
+    Breaker,
 }
 impl Supply {
-    pub const GUNS: [Self; 3] = [Self::Rifle, Self::Carbine, Self::Marksman];
-    pub const ALL: [Self; 5] = [
+    pub const GUNS: [Self; 4] = [Self::Rifle, Self::Carbine, Self::Marksman, Self::Breaker];
+    pub const ALL: [Self; 6] = [
         Self::Rifle,
         Self::Carbine,
         Self::Marksman,
         Self::Plates,
         Self::Ammo,
+        Self::Breaker,
     ];
     pub fn offer(self) -> (&'static str, i64) {
         match self {
@@ -555,6 +571,7 @@ impl Supply {
             Self::Marksman => ("L12", 210),
             Self::Plates => ("ARMOR", 90),
             Self::Ammo => ("AMMO", 35),
+            Self::Breaker => ("VK8", 185),
         }
     }
 }
@@ -575,8 +592,10 @@ impl Drill {
     pub fn supplied(&self, item: Supply) -> bool {
         self.shift.as_ref().is_some_and(|m| {
             m.bought & (1 << item as u8) != 0
-                || (matches!(item, Supply::Rifle | Supply::Carbine | Supply::Marksman)
-                    && m.rifle.is_some())
+                || (matches!(
+                    item,
+                    Supply::Rifle | Supply::Carbine | Supply::Marksman | Supply::Breaker
+                ) && m.rifle.is_some())
         })
     }
     pub fn buy(&mut self, item: Supply) -> bool {
@@ -588,10 +607,11 @@ impl Drill {
         m.balance -= price;
         m.bought |= 1 << item as u8;
         match item {
-            Supply::Rifle | Supply::Carbine | Supply::Marksman => {
+            Supply::Rifle | Supply::Carbine | Supply::Marksman | Supply::Breaker => {
                 let i = match item {
                     Supply::Carbine => 1,
                     Supply::Marksman => 3,
+                    Supply::Breaker => 4,
                     _ => 0,
                 };
                 m.rifle = Some(i);
@@ -608,13 +628,18 @@ impl Drill {
         // A new weapon accepts a fresh supply order.
         self.shift.as_mut().unwrap().bought &= !(1 << Supply::Ammo as u8);
         let spec = ARMS[i].1;
-        self.weapon = WeaponState::new(spec, ammo, spec.magazine_capacity).expect("station weapon");
+        self.weapon =
+            WeaponState::new(spec, ammo, if i == 4 { 16 } else { spec.magazine_capacity })
+                .expect("station weapon");
         self.weapon_frame = Default::default();
         self.visual_bolt_left = 0.;
     }
 
     pub fn site(&self) -> Option<Site> {
         self.shift.as_ref().map(|m| m.site)
+    }
+    pub fn shotgun(&self) -> bool {
+        self.shift.as_ref().is_some_and(|m| m.rifle == Some(4))
     }
     pub fn pistol(&self) -> bool {
         self.shift.as_ref().is_some_and(|m| m.rifle.is_none())
@@ -641,6 +666,8 @@ impl Drill {
         let (_, order) = m.assignment?;
         if self.fulfilled() {
             Some(order.signal)
+        } else if m.site == Site::Relay {
+            Some(["СИРЕНА / СИГНАЛ УШЁЛ", "РЕЛЕ В ДАЛЬНЕМ ОТСЕКЕ."])
         } else if m.canteen_call {
             Some(["РАЯ: КТО ВКЛЮЧИЛ СВЕТ?", "ПОДОЙДИ К РАЗДАЧЕ."])
         } else {
@@ -662,7 +689,9 @@ impl Drill {
                 .sum::<i64>()
                 + i64::from(m.recovered.count_ones()) * 180
                 + match m.assignment {
-                    Some((Flight::Ferry | Flight::Tanker, order)) if self.fulfilled() => {
+                    Some((Flight::Ferry | Flight::Tanker | Flight::Relay, order))
+                        if self.fulfilled() =>
+                    {
                         order.price
                     }
                     _ => 0,
@@ -710,10 +739,13 @@ impl Drill {
             match a {
                 Action::Dock => m.returned = true,
                 Action::Locked => {}
-                Action::Work(i, _) => {
+                Action::Work(i, scan) => {
                     m.signal_until = self.squad.time + 6.;
                     m.step += 1;
-                    if matches!(m.assignment, Some((Flight::Story, _))) {
+                    if scan && m.site == Site::Relay {
+                        self.alarm = Some(m.site.loot()[i]);
+                    }
+                    if scan || matches!(m.assignment, Some((Flight::Story, _))) {
                         m.worked |= 1 << i;
                     } else {
                         m.bag |= 1 << i;
@@ -728,7 +760,8 @@ impl Drill {
                     if m.rifle.is_none() {
                         m.rifle = Some(i);
                         self.equip(i, ammo);
-                    } else {
+                    } else if m.rifle != Some(4) {
+                        // Recovered rifle ammunition cannot replenish VK8 shells.
                         self.weapon.add_reserve(ammo + ARMS[i].1.magazine_capacity);
                     }
                 }
@@ -745,6 +778,7 @@ mod tests {
             (Supply::Rifle, 0),
             (Supply::Carbine, 1),
             (Supply::Marksman, 3),
+            (Supply::Breaker, 4),
         ] {
             let mut pay = Payroll {
                 cash: 500,
@@ -788,7 +822,7 @@ mod tests {
     }
     #[test]
     fn each_guard_drops_its_own_profile() {
-        for (i, (name, spec, damage)) in ARMS.into_iter().enumerate() {
+        for (i, (name, spec, damage)) in ARMS.into_iter().take(4).enumerate() {
             let mut d = Payroll::default().launch();
             let a = &mut d.squad.team[i];
             a.health = 0;
@@ -914,6 +948,45 @@ mod voyage_tests {
     use super::*;
     use crate::story::JOBS;
 
+    #[test]
+    fn relay_alarm_and_payout_survive_independent_checkpoints() {
+        let mut p = Payroll::default();
+        let old = p
+            .encode()
+            .lines()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replacen("NOON8", "NOON7", 1);
+        assert_eq!(Payroll::decode(&old), Some(p.clone()));
+        let mut d = p.depart(Flight::Relay, None).unwrap();
+        assert_eq!(d.objective(), Some((1, true)));
+        assert_eq!(d.hostile_count(), 4);
+        for a in d.enemy_frames() {
+            assert!(!d.arena.line_clear(super::SPAWN, a.pos));
+        }
+        d.player.position = Site::Relay.loot()[1];
+        d.interact();
+        d.step(Default::default(), 1. / 120.);
+        assert!(d.take_audio().alarm);
+        d.step(Default::default(), 1. / 120.);
+        assert!(!d.take_audio().alarm);
+        assert_eq!(d.objective(), Some((4, false)));
+        assert_eq!(d.cargo(), 0);
+        d.player.position = super::SPAWN;
+        d.interact();
+        assert_eq!(p.settle(&d).unwrap().gross, 0);
+        let mut p = Payroll::decode(&p.encode()).unwrap();
+        assert_eq!(complete(&mut p, Flight::Relay).gross, 470);
+        assert_eq!(p.book.serial(Flight::Relay), 2);
+        assert_eq!(p.book.serial(Flight::Tanker), 1);
+        assert_eq!(
+            p.book.order(Flight::Relay).unwrap().task.next(0),
+            Some((2, true))
+        );
+        assert_eq!(p.book.done(), 0);
+        assert!(Payroll::decode(&p.encode().replace("\n0 1\n", "\n16 1\n")).is_none());
+    }
     fn complete(pay: &mut Payroll, flight: Flight) -> Receipt {
         let mut d = pay.depart(flight, None).unwrap();
         let order = pay.book.order(flight).unwrap();

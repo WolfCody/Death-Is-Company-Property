@@ -7,6 +7,7 @@ pub enum Flight {
     Story,
     Ferry,
     Tanker,
+    Relay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,8 +464,8 @@ pub struct Logbook {
     done: usize,
     pub(crate) pending: bool,
     ending: Option<Ending>,
-    pub(crate) sold: [u8; 3],
-    wrecks: [u32; 2],
+    pub(crate) sold: [u8; 4],
+    wrecks: [u32; 3],
 }
 impl Logbook {
     pub fn done(&self) -> usize {
@@ -495,6 +496,7 @@ impl Logbook {
             Flight::Story => self.done as u32 + 1,
             Flight::Ferry => self.wrecks[0].saturating_add(1),
             Flight::Tanker => self.wrecks[1].saturating_add(1),
+            Flight::Relay => self.wrecks[2].saturating_add(1),
         }
     }
     pub fn order(&self, flight: Flight) -> Option<Order> {
@@ -518,6 +520,25 @@ impl Logbook {
             return Some(order);
         }
         let n = self.serial(flight) as usize;
+        if flight == Flight::Relay {
+            let (node, brief) = if n % 2 == 1 {
+                (1,"ВОЛК, СКАНИРУЙ ЗАМОК НА ЗАПАДЕ. СИРЕНУ УСЛЫШИТ ОХРАНА. ЗАБЕРИ РЕЛЕ ЗА КОЛЬЦОМ И УХОДИ ЧЕРЕЗ ШЛЮЗ.")
+            } else {
+                (2,"ВТОРАЯ ЛИНИЯ ПОЁТ. СЧИТАЙ МОТОР НА ВОСТОКЕ И УХОДИ ОТ СИРЕНЫ. СНИМИ РЕЛЕ В ДАЛЬНЕМ ОТСЕКЕ.")
+            };
+            return Some(Order {
+                name: "КОЛЬЦО-9",
+                site: Relay,
+                guards: 4,
+                task: Trace(node, 4),
+                brief,
+                signal: ["ГОЛОС ИЗ РЕЛЕ", "ПРОСИТ НЕ ВКЛЮЧАТЬ."],
+                finding: "",
+                price: 360,
+                keep: "",
+                reply: ["", ""],
+            });
+        }
         let (site, guards, name, brief, price, items) = if flight == Flight::Ferry {
             (Ferry,0,["ЛАСТОЧКА","СЕВЕР","БЕЛАЯ НОЧЬ","ПРИБОЙ"],
              "БРОШЕННЫЙ ПАРОМ. КРЕСЛА ВЫВЕЗЛИ, БАГАЖ ОСТАЛСЯ. ДОСТАВЬ УЗЕЛ В РАМКЕ. КООПЕРАТИВ ДОПЛАТИТ К ЦЕНЕ ЛОМА.",70,[2,1,3,4,0])
@@ -568,6 +589,18 @@ impl Logbook {
         self.done += 1;
         Some(premium)
     }
+    pub(crate) fn relay_save(&self) -> (u8, u32) {
+        (self.sold[3], self.wrecks[2])
+    }
+    pub(crate) fn restore_relay(&mut self, sold: u8, completed: u32) -> Option<()> {
+        self.wrecks[2] = completed;
+        let task = self.order(Flight::Relay)?.task;
+        if sold >= 32 || sold & task.mask() != 0 {
+            return None;
+        }
+        self.sold[3] = sold;
+        Some(())
+    }
     pub(crate) fn encode(&self) -> String {
         format!(
             "{} {} {} {} {} {} {} {} {}",
@@ -598,8 +631,9 @@ impl Logbook {
             f.next()?.parse().ok()?,
             f.next()?.parse().ok()?,
             f.next()?.parse().ok()?,
+            0,
         ];
-        let wrecks = [f.next()?.parse().ok()?, f.next()?.parse().ok()?];
+        let wrecks = [f.next()?.parse().ok()?, f.next()?.parse().ok()?, 0];
         let book = Self {
             done,
             kept,

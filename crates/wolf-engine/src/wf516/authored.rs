@@ -639,6 +639,13 @@ pub(super) fn build() -> Result<ViewmodelMesh, ViewmodelError> {
     model.lower();
     model.magazine();
     model.optic();
+    finish(model, local(1545., 277., 0.))
+}
+
+#[path = "breaker.rs"]
+pub(super) mod breaker;
+
+fn finish(model: Model, muzzle_socket: [f32; 3]) -> Result<ViewmodelMesh, ViewmodelError> {
     let mut triangles = model.faces;
     // The upper half of the positive UV range is reserved for WF516 metal.
     // Project in rest space so wear follows the moving bolt and magazine.
@@ -663,7 +670,7 @@ pub(super) fn build() -> Result<ViewmodelMesh, ViewmodelError> {
     }
     Ok(ViewmodelMesh {
         triangles: triangles.into_boxed_slice(),
-        muzzle_socket: local(1545., 277., 0.),
+        muzzle_socket,
         magazine_pivot: [MAG[0], MAG[1]],
         grip_anchors: [right, FORE],
     })

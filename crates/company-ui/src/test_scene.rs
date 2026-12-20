@@ -338,7 +338,7 @@ impl SceneRenderer {
             return;
         };
         let mut raster = Raster::new(pixels, &mut self.depth, width, height, camera);
-        for trace in shots.iter().take(4) {
+        for trace in shots {
             trace.visual_triangles(|points, color| raster.polygon(points, color));
         }
     }

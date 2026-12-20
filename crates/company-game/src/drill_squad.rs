@@ -311,7 +311,14 @@ impl Agent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GuardShot {
+    pub from: [f32; 3],
+    pub aim: [f32; 3],
+    pub damage: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Squad {
+    pub shots: [Option<GuardShot>; COUNT],
     pub team: [Agent; COUNT],
     pub active: usize,
     pub patient: Condition,
@@ -328,6 +335,7 @@ pub(super) struct Squad {
 impl Default for Squad {
     fn default() -> Self {
         Self {
+            shots: [None; COUNT],
             team: std::array::from_fn(Agent::new),
             active: COUNT,
             patient: Condition::default(),
@@ -400,6 +408,7 @@ impl Squad {
             self.time += dt;
         }
         let hard = self.station.is_some();
+        self.shots.fill(None);
         let snapshot = self.team;
         let peers = &snapshot[..self.active];
         let target = offset(hero, self.aim_offset, 1.);
@@ -561,8 +570,13 @@ impl Squad {
                         || d > line.length()
                         || dot(v, side(facing)).abs() > 0.43
                 });
+                let [reach, lateral, height] = wolf_engine::guntest_weapon::guard_socket(i, hard);
+                let muzzle =
+                    eye + a.face * reach.min(line.length() * 0.68) + side(a.face) * lateral;
                 if sees
                     && lane_free
+                    && clear(grid, eye, muzzle)
+                    && clear(grid, muzzle, target)
                     && !a.interrupted()
                     && dot(facing, a.face) > 0.987
                     && clear(grid, eye, target)
@@ -588,7 +602,7 @@ impl Squad {
                         a.flash = 0.084;
                         self.reports = self.reports.wrapping_add(1);
                         self.shooter = i;
-                        self.fire_origin = eye;
+                        self.fire_origin = muzzle;
                         let moving = diff(old, a.pos).length() / dt.max(0.001);
                         let cone = if hard {
                             [0.24, 0.34, 0.29, 0.19][i]
@@ -600,27 +614,13 @@ impl Squad {
                         };
                         let x = (a.dice() * 2. - 1.) * cone;
                         let z = 1.06 + (a.dice() * 2. - 1.) * (0.6 + cone * 0.54);
-                        if x.abs() < 0.33
-                            && (0.04..1.72).contains(&z)
-                            && !(z > 1.45 && x.abs() > 0.17)
-                        {
-                            let part = if z > 1.45 {
-                                0
-                            } else if z < 0.72 {
-                                5 + usize::from(x > 0.)
-                            } else if x.abs() > 0.22 {
-                                3 + usize::from(x > 0.)
-                            } else if z < 1. {
-                                2
-                            } else {
-                                1
-                            };
-                            self.patient.wound(
-                                part,
-                                (if hard { ARMS[i].2 as f32 - 2. } else { 16. }) + a.dice() * 8.,
-                                FIRST + i as u64,
-                            );
-                        }
+                        let aim = target + side(facing) * x;
+                        self.shots[i] = Some(GuardShot {
+                            from: [muzzle.x, muzzle.y, height],
+                            aim: [aim.x, aim.y, z],
+                            damage: (if hard { ARMS[i].2 as f32 - 2. } else { 16. })
+                                + a.dice() * 8.,
+                        });
                         a.burst -= 1;
                         a.mag -= 1;
                         a.cooldown = if a.burst > 0 {

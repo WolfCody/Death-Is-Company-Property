@@ -38,6 +38,12 @@ const WALLS: &[[usize; 4]] = &[
     [22, 15, 24, 16],
     [2, 22, 5, 23],
     [22, 23, 25, 24],
+    [8, 10, 10, 11],
+    [16, 11, 19, 12],
+    [9, 14, 11, 16],
+    [15, 15, 17, 16],
+    [11, 21, 12, 23],
+    [16, 21, 18, 22],
 ];
 // Different salvage sites have different sight lines, cover, and utility networks.
 const CARGO: &[[usize; 4]] = &[
@@ -62,6 +68,12 @@ const CARGO: &[[usize; 4]] = &[
     [15, 19, 18, 21],
     [20, 19, 24, 21],
     [11, 23, 16, 25],
+    [12, 7, 15, 8],
+    [4, 12, 6, 13],
+    [12, 14, 14, 16],
+    [19, 12, 21, 13],
+    [6, 17, 9, 18],
+    [15, 17, 17, 18],
 ];
 const REPAIR: &[[usize; 4]] = &[
     [0, 0, 27, 1],
@@ -85,6 +97,12 @@ const REPAIR: &[[usize; 4]] = &[
     [1, 21, 7, 22],
     [19, 21, 26, 22],
     [12, 23, 15, 25],
+    [8, 9, 9, 11],
+    [18, 10, 20, 11],
+    [7, 16, 10, 17],
+    [18, 17, 20, 18],
+    [9, 20, 11, 21],
+    [16, 21, 18, 22],
 ];
 // Evacuation ferry. Paired cabins sit either side of a central aisle.
 // The continuous aft wall forces a detour through the luggage bays.
@@ -111,6 +129,12 @@ const FERRY: &[[usize; 4]] = &[
     [1, 22, 6, 25],
     [21, 22, 26, 25],
     [11, 22, 16, 23],
+    [12, 8, 14, 9],
+    [13, 13, 16, 14],
+    [11, 16, 13, 17],
+    [5, 19, 7, 21],
+    [20, 19, 21, 22],
+    [12, 21, 14, 22],
 ];
 // An ice carrier with two cylindrical tank banks and a split return line.
 const TANKER: &[[usize; 4]] = &[
@@ -135,6 +159,50 @@ const TANKER: &[[usize; 4]] = &[
     [12, 19, 15, 21],
     [1, 23, 5, 25],
     [22, 23, 26, 25],
+    [2, 6, 4, 8],
+    [23, 5, 24, 8],
+    [10, 8, 12, 9],
+    [15, 12, 17, 13],
+    [10, 16, 12, 17],
+    [15, 18, 17, 19],
+    [8, 23, 10, 24],
+];
+// Relay 9. Shielded central transmitter, two offset service loops and
+// alternating cuts through the outer ring. The two shutters hide the spawn.
+const RELAY: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [9, 1, 10, 5],
+    [17, 1, 18, 5],
+    [11, 7, 16, 8],
+    [2, 4, 6, 5],
+    [21, 4, 25, 5],
+    [4, 7, 10, 8],
+    [17, 7, 23, 8],
+    [4, 8, 5, 12],
+    [22, 8, 23, 12],
+    [7, 10, 9, 13],
+    [18, 10, 20, 13],
+    [12, 10, 15, 17],
+    [11, 11, 16, 16],
+    [10, 12, 17, 15],
+    [1, 14, 4, 15],
+    [23, 14, 26, 15],
+    [5, 15, 8, 16],
+    [19, 15, 22, 16],
+    [7, 16, 8, 20],
+    [19, 16, 20, 20],
+    [3, 18, 5, 20],
+    [22, 18, 24, 20],
+    [10, 18, 12, 19],
+    [15, 18, 17, 19],
+    [12, 20, 15, 21],
+    [5, 22, 10, 23],
+    [17, 22, 22, 23],
+    [10, 23, 11, 25],
+    [16, 23, 17, 25],
 ];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Site {
@@ -144,14 +212,16 @@ pub enum Site {
     Repair,
     Ferry,
     Tanker,
+    Relay,
 }
 impl Site {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Noon,
         Self::Cargo,
         Self::Repair,
         Self::Ferry,
         Self::Tanker,
+        Self::Relay,
     ];
     pub const fn index(self) -> usize {
         match self {
@@ -160,6 +230,7 @@ impl Site {
             Self::Repair => 2,
             Self::Ferry => 3,
             Self::Tanker => 4,
+            Self::Relay => 5,
         }
     }
     pub fn next(self) -> Self {
@@ -172,6 +243,7 @@ impl Site {
             Self::Repair => "DRYDOCK",
             Self::Ferry => "FERRY",
             Self::Tanker => "TANKER",
+            Self::Relay => "RELAY",
         }
     }
     fn walls(self) -> &'static [[usize; 4]] {
@@ -181,10 +253,18 @@ impl Site {
             Self::Repair => REPAIR,
             Self::Ferry => FERRY,
             Self::Tanker => TANKER,
+            Self::Relay => RELAY,
         }
     }
     pub const fn loot(self) -> [Vec2; 5] {
         match self {
+            Self::Relay => [
+                Vec2::new(13.5, 6.5),
+                Vec2::new(3.5, 10.5),
+                Vec2::new(23.5, 13.5),
+                Vec2::new(3.5, 22.5),
+                Vec2::new(13.5, 23.5),
+            ],
             Self::Ferry => [
                 Vec2::new(13.5, 6.5),
                 Vec2::new(22.5, 10.5),
@@ -218,6 +298,12 @@ impl Site {
     }
     pub const fn guards(self) -> [Vec2; 4] {
         match self {
+            Self::Relay => [
+                Vec2::new(10.5, 10.5),
+                Vec2::new(5.5, 11.5),
+                Vec2::new(20.5, 17.5),
+                Vec2::new(14.5, 19.5),
+            ],
             Self::Ferry => [
                 Vec2::new(13.5, 11.5),
                 Vec2::new(5.5, 10.5),
@@ -252,6 +338,11 @@ impl Site {
     }
     fn palette(self) -> (C, C, C) {
         match self {
+            Self::Relay => (
+                [0.17, 0.19, 0.31, 0.635],
+                [0.46, 0.24, 0.58, 0.635],
+                [0.38, 0.94, 1., 0.641],
+            ),
             Self::Noon => (GREY, TRIM, LIGHT),
             Self::Ferry => (
                 [0.29, 0.32, 0.28, 0.635],
@@ -378,6 +469,101 @@ fn box_faces(out: &mut Vec<Face>, [x, y, z]: V, [a, b, c]: V, color: C) {
 pub fn faces() -> &'static [Face] {
     Site::Noon.faces()
 }
+// Circular signal guides in the deck and an illuminated choke around the
+// antenna. Keep the player's entire walkable volume clear of solid props.
+fn relay_faces(f: &mut Vec<Face>, lamp: C) {
+    let amber = [1., 0.43, 0.10, 0.641];
+    let violet = [0.72, 0.38, 1., 0.641];
+    let steel = [0.09, 0.11, 0.17, 0.635];
+    for i in 0..48 {
+        let p = |j: i32, r: f32, h: f32| {
+            let (s, c) = (std::f32::consts::TAU * j as f32 / 48.).sin_cos();
+            [13.5 + c * r, 13.5 + s * r, h]
+        };
+        for (r, z, w, color) in [
+            (5., 0.012, 0.08, lamp),
+            (5.32, 0.012, 0.18, steel),
+            (9.9, 0.012, 0.12, amber),
+            (4.35, 3.03, 0.47, steel),
+            (4.47, 3.01, 0.09, violet),
+        ] {
+            let corners = [
+                p(i, r, z),
+                p(i, r + w, z),
+                p(i + 1, r + w, z),
+                p(i + 1, r, z),
+            ];
+            let color = if i % 4 == 0 { steel } else { color };
+            f.push(Face { corners, color });
+        }
+        f.push(Face {
+            corners: [
+                p(i, 4.82, 3.03),
+                p(i + 1, 4.82, 3.03),
+                p(i + 1, 4.82, 3.43),
+                p(i, 4.82, 3.43),
+            ],
+            color: if i % 3 == 0 { lamp } else { steel },
+        });
+    }
+    // The white pulse symbol identifies the core from either loop. Nested
+    // front-facing rings and a segmented amber dial on the spawn shutter.
+    for (y, side) in [(7., -1.), (10., -1.), (17., 1.), (21., 1.)] {
+        box_faces(f, [12.16, y - 0.015, 0.34], [14.84, y + 0.015, 2.6], steel);
+        for i in 0..36 {
+            let point = |j: i32, r: f32| {
+                let (s, c) = (std::f32::consts::TAU * j as f32 / 36.).sin_cos();
+                [13.5 + c * r, y + 0.033 * side, 1.48 + s * r]
+            };
+            for (r, w, color) in [
+                (0.79, 0.09, if i % 3 == 0 { steel } else { amber }),
+                (0.64, 0.022, lamp),
+            ] {
+                f.push(Face {
+                    corners: [
+                        point(i, r),
+                        point(i, r + w),
+                        point(i + 1, r + w),
+                        point(i + 1, r),
+                    ],
+                    color,
+                });
+            }
+        }
+        for (i, h) in [0.09, 0.23, 0.13, 0.41, 0.32, 0.12, 0.15, 0.07, 0.04]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 13.02 + i as f32 * 0.11;
+            box_faces(
+                f,
+                [x, y - 0.032, 1.48 - h],
+                [x + 0.06, y + 0.032, 1.48 + h],
+                lamp,
+            );
+        }
+    }
+    for (x, y) in [
+        (4., 7.),
+        (7., 7.),
+        (18., 7.),
+        (22., 7.),
+        (5., 15.),
+        (7., 15.),
+        (19., 15.),
+        (21., 15.),
+    ] {
+        for i in 0..4 {
+            let z = 0.5 + i as f32 * 0.47;
+            box_faces(
+                f,
+                [x, y - 0.025, z],
+                [x + 1., y + 1.025, z + 0.07],
+                if x < 13. { lamp } else { amber },
+            );
+        }
+    }
+}
 fn make_faces(site: Site) -> Vec<Face> {
     let (metal, trim, lamp) = site.palette();
     let mut f = Vec::new();
@@ -422,6 +608,7 @@ fn make_faces(site: Site) -> Vec<Face> {
     box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
     match site {
         Site::Noon => {}
+        Site::Relay => relay_faces(&mut f, lamp),
         Site::Ferry => {
             for y in (4..19).step_by(2) {
                 let y = y as f32;

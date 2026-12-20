@@ -103,6 +103,7 @@ struct AppUi {
     scene: SceneRenderer,
     foreground: Foreground,
     pistol: Foreground,
+    breaker: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
     traces: Vec<Trace>,
@@ -498,7 +499,9 @@ impl AppUi {
             .traces(&mut self.pixels, width, height, camera, &self.traces);
         self.scene
             .smoke(&mut self.pixels, width, height, camera, drill.smoke());
-        let model = if drill.pistol() {
+        let model = if drill.shotgun() {
+            &mut self.breaker
+        } else if drill.pistol() {
             &mut self.pistol
         } else {
             &mut self.foreground
@@ -618,9 +621,10 @@ impl AppUi {
             scene: SceneRenderer::default(),
             foreground: Foreground::gun_test(),
             pistol: Foreground::makarov(),
+            breaker: Foreground::breaker(),
             inspect: None,
             dzek: None,
-            traces: Vec::with_capacity(4),
+            traces: Vec::with_capacity(16),
             #[cfg(target_os = "android")]
             columns: Vec::new(),
             #[cfg(target_os = "android")]
@@ -725,6 +729,7 @@ impl GpuWindow {
                 viewport,
                 station: d.site().zip(d.station().map(|(_, missing)| missing)),
                 pistol: d.pistol(),
+                breaker: d.shotgun(),
                 internal: [1280, 576],
                 camera,
                 lighting: ArenaLighting {
@@ -1032,6 +1037,7 @@ pub fn run(app: AndroidApp) {
             while accumulated >= TICK {
                 #[cfg(feature = "device-smoke")]
                 let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
+                let breaker = ui.drill.as_ref().is_some_and(Drill::shotgun);
                 let pistol = ui.drill.as_ref().is_some_and(Drill::pistol);
                 let events = ui.step_batch((accumulated.as_nanos() / TICK.as_nanos()) as u32);
                 #[cfg(feature = "device-smoke")]
@@ -1079,7 +1085,16 @@ pub fn run(app: AndroidApp) {
                                 Signal::Ring => Cabin::Ring,
                             });
                         }
-                        mixer.emit(events.shot, events.reload, events.footsteps, pistol);
+                        if events.alarm {
+                            mixer.cabin(company_audio::Cabin::Ring);
+                        }
+                        mixer.emit(
+                            events.shot,
+                            events.reload,
+                            events.footsteps,
+                            pistol,
+                            breaker,
+                        );
                         if let Some(shot) = events.hostile {
                             mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
                         }
@@ -1290,7 +1305,8 @@ mod tests {
         for (y, weapon, mag, cost) in [
             (90., "WF516", 30, 160),
             (128., "C24", 24, 110),
-            (160., "L12", 12, 210),
+            (151., "L12", 12, 210),
+            (175., "VK8", 8, 185),
         ] {
             let mut ui = AppUi::new();
             dispatch(&mut ui);
@@ -1303,7 +1319,7 @@ mod tests {
             tap(&mut ui, 280., 210.);
             let d = ui.drill.as_ref().unwrap();
             assert_eq!(d.weapon_name(), weapon);
-            assert_eq!(d.ammo(), (mag, mag));
+            assert_eq!(d.ammo(), (mag, if weapon == "VK8" { 16 } else { mag }));
             assert_eq!(d.dock_balance(), Some(240 - cost));
             assert_eq!(ui.terminal.payroll.cash, 240);
             tap(&mut ui, 384., 199.);

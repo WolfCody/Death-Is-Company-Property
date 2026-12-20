@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Real-time weapon timers and recoil state. Values are game-balance units.
 
+/// Muzzle position in the upright guard rig (forward, lateral, height).
+pub fn guard_socket(id: usize, station: bool) -> [f32; 3] {
+    let reach = if station {
+        [0.84, 0.63, 0.88, 1.02][id]
+    } else {
+        0.84
+    };
+    [reach, -0.082, 1.173 + 0.023]
+}
+
 /// WF516 retains the original slot-zero balance and save identifier: sharp per-shot impulse, sustained automatic
 /// climb and a deliberately damped return to the sight line.
 pub const AK102_GAMEPLAY_PROFILE: WeaponSpec = WeaponSpec {
