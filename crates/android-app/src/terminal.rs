@@ -8,7 +8,7 @@ use crate::{
 use android_activity::{
     input::{InputEvent, KeyAction, Keycode, MotionAction},
     ndk::{hardware_buffer_format::HardwareBufferFormat, native_window::NativeWindow},
-    AndroidApp, InputStatus, MainEvent, PollEvent,
+    AndroidApp, InputStatus, MainEvent, PollEvent, WindowManagerFlags,
 };
 #[cfg(target_os = "android")]
 use company_audio::android::Mixer;
@@ -663,10 +663,6 @@ impl GpuWindow {
             vw,
             vh,
         ];
-        #[cfg(feature = "device-smoke")]
-        if ww > wh {
-            ui.log_view(vp);
-        }
         let live = ui.active_scene() && ww > wh;
         self.egl.set_rate(if live {
             ui.terminal.settings().fps.as_hz()
@@ -747,7 +743,14 @@ impl GpuWindow {
                 },
             )?;
         }
-        self.egl.swap()
+        self.egl.swap()?;
+        // The initial dock upload and shader compilation can take several
+        // frames on SwiftShader. Report a panel only once its image is queued.
+        #[cfg(feature = "device-smoke")]
+        if ww > wh {
+            ui.log_view(vp);
+        }
+        Ok(())
     }
 }
 
@@ -767,6 +770,11 @@ fn present(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi, gpu: &mut Op
 
 #[cfg(target_os = "android")]
 pub fn run(app: AndroidApp) {
+    // Keep the edge-to-edge channel header free of system status icons.
+    app.set_window_flags(
+        WindowManagerFlags::FULLSCREEN,
+        WindowManagerFlags::FORCE_NOT_FULLSCREEN,
+    );
     android_logger::init_once(
         android_logger::Config::default()
             .with_tag("CompanyProperty")
