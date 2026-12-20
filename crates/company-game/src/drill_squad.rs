@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Isolated live-fire lab. Only observations, never hidden player coordinates,
 //! survive a decision tick. Movement and fire still use the live collision grid.
+use crate::drill::shift::ARMS;
 use crate::drill_navigation::find_navigation_path;
+
 use wolf_engine::{guntest_map, noon::Site, trauma::Condition, Vec2};
 
 /// Collision adapter for the donor's flat GuNTest level (no stairs).
@@ -241,7 +243,14 @@ impl Agent {
         *plate -= stopped;
         raw.saturating_sub(stopped.round() as u16).max(1)
     }
-    fn choose(&mut self, i: usize, g: GridCollision<'_>, posts: &[Agent; COUNT], visible: bool) {
+    fn choose(
+        &mut self,
+        i: usize,
+        g: GridCollision<'_>,
+        posts: &[Agent; COUNT],
+        visible: bool,
+        station: bool,
+    ) {
         let Some(t) = self.memory else {
             if diff(self.goal, self.pos).length() < 0.45 {
                 self.patrol = (self.patrol + 5) % POSTS.len();
@@ -256,9 +265,14 @@ impl Agent {
             return;
         };
         let hide = self.interrupted();
-        let flanking = (i == 1 || i == 2) && self.seen > 1.;
+        let flanking = (i == 1 || (!station && i == 2)) && self.seen > 1.;
+        let preferred = if station { [7., 3., 5., 13.][i] } else { 7. };
         let mut best = f32::NEG_INFINITY;
-        if visible && !hide && diff(t, self.pos).length() > 3. && self.lean.abs() > 0.15 {
+        if visible
+            && !hide
+            && diff(t, self.pos).length() > (if station { preferred * 0.7 } else { 3. })
+            && self.lean.abs() > 0.15
+        {
             self.goal = self.pos;
             return;
         }
@@ -282,7 +296,8 @@ impl Agent {
                 score -= dist * 1.6;
             } else {
                 let lane = if i == 1 { t.x - 5. } else { t.x + 5. };
-                score += cover * 9. + if exposed { 2. } else { 0. } - (dist - 7.).abs() * 0.56;
+                score += cover * 9. + if exposed { 2. } else { 0. }
+                    - (dist - preferred).abs() * if station { 1.18 } else { 0.56 };
                 if flanking {
                     score -= (p.x - lane).abs() * 0.88;
                 }
@@ -333,7 +348,7 @@ impl Squad {
             a.pos = site.guards()[i];
             a.goal = a.pos;
             a.waypoint = a.pos;
-            a.mag = 30;
+            a.mag = ARMS[i].1.magazine_capacity as u8;
             let (health, plates) = match i {
                 0 => (72, [19., 32.]),
                 1 => (48, [4., 12.]),
@@ -411,7 +426,11 @@ impl Squad {
                 if a.reload > 0. {
                     a.reload = (a.reload - dt).max(0.);
                     if a.reload == 0. {
-                        a.mag = if hard { 30 } else { 12 };
+                        a.mag = if hard {
+                            ARMS[i].1.magazine_capacity as u8
+                        } else {
+                            12
+                        };
                     }
                 }
                 a.seen = (a.seen - dt).max(0.);
@@ -448,7 +467,7 @@ impl Squad {
                 }
                 a.think -= dt;
                 if a.think <= 0. {
-                    a.choose(i, grid, &peers, sees);
+                    a.choose(i, grid, &peers, sees, hard);
                     a.think = if hard {
                         0.23 + a.dice() * 0.20
                     } else {
@@ -593,14 +612,17 @@ impl Squad {
                             } else {
                                 1
                             };
-                            self.patient
-                                .wound(part, 16. + a.dice() * 8., FIRST + i as u64);
+                            self.patient.wound(
+                                part,
+                                (if hard { ARMS[i].2 as f32 - 2. } else { 16. }) + a.dice() * 8.,
+                                FIRST + i as u64,
+                            );
                         }
                         a.burst -= 1;
                         a.mag -= 1;
                         a.cooldown = if a.burst > 0 {
                             if hard {
-                                0.105
+                                60. / ARMS[i].1.rounds_per_minute as f32
                             } else {
                                 0.119
                             }
@@ -608,7 +630,7 @@ impl Squad {
                             0.72 + a.dice() * 0.52
                         };
                         if a.mag == 0 {
-                            a.reload = if hard { 2.1 } else { 2.45 };
+                            a.reload = if hard { ARMS[i].1.reload_seconds } else { 2.45 };
                             a.burst = 0;
                             a.think = 0.;
                         }

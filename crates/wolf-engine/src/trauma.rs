@@ -77,6 +77,11 @@ impl Condition {
             .ceil()
             .clamp(1., 100.) as i32
     }
+    /// Single-use dock kit. Does not heal wounds or stop bleeding.
+    pub fn reinforce(&mut self) {
+        self.armour[0] += 18.;
+        self.armour[1] += 36.;
+    }
     pub fn wound(&mut self, part: usize, force: f32, source: u64) {
         if part >= PARTS || !force.is_finite() || force <= 0. || self.vitality() == 0 {
             return;

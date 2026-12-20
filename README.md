@@ -48,3 +48,5 @@ cargo apk build --package company-android --target aarch64-linux-android
 Preview the actual Rust UI on a host with `cargo run -q -p company-ui --example preview > company-terminal.ppm`.
 
 See [architecture](docs/ARCHITECTURE.md).
+
+[Снабжение у шлюза, охрана и план полётов ПТ-6](docs/EVA_RU.md)

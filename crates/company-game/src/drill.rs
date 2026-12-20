@@ -646,7 +646,7 @@ impl Drill {
         });
         self.next_trace = (self.next_trace + 1) % self.traces.len();
         if let Some(i) = nearest.filter(|_| best <= ceiling_or_floor) {
-            let damage = if self.pistol() { 14 } else { 18 };
+            let damage = self.shot_damage();
             self.squad.hit(i, damage, view.z + pitch * best);
         }
     }

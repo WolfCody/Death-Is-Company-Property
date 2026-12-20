@@ -231,13 +231,27 @@ impl AppUi {
                 }
             } else {
                 if down {
-                    if landscape {
+                    if landscape
+                        && self
+                            .drill
+                            .as_ref()
+                            .is_some_and(|d| d.dock_balance().is_some())
+                    {
+                        self.controls.dock_down(id, point);
+                    } else if landscape {
                         self.controls.down(id, point);
                     } else {
                         self.controls.portrait_down(id, point);
                     }
                 } else {
                     self.controls.up(id, point);
+                }
+                if let Some(item) = self.controls.take_order() {
+                    if let Some(d) = &mut self.drill {
+                        if d.buy(item) {
+                            self.terminal.cash = d.dock_balance().unwrap_or(self.payroll.cash);
+                        }
+                    }
                 }
                 if self.controls.take_exit() {
                     self.back();
@@ -1168,6 +1182,20 @@ mod tests {
         ui.pointer_move(id, physical(v, local), Some(v));
     }
 
+    #[test]
+    fn touch_order_requires_release_inside_and_charges_once() {
+        let mut ui = AppUi::new();
+        ui.payroll.cash = 200;
+        tap(&mut ui, 105., 150.);
+        edge(&mut ui, 10, [155., 160.], true);
+        edge(&mut ui, 10, [230., 160.], false);
+        assert!(ui.drill.as_ref().unwrap().pistol());
+        tap(&mut ui, 155., 160.);
+        tap(&mut ui, 155., 160.);
+        assert_eq!(ui.drill.as_ref().unwrap().ammo(), (30, 30));
+        tap(&mut ui, 387., 52.);
+        assert_eq!(ui.payroll.cash, 40);
+    }
     #[test]
     fn shift_pauses_across_lab_and_returns_with_cargo() {
         let mut ui = AppUi::new();

@@ -47,7 +47,9 @@ pub struct Payroll {
 pub(super) struct Manifest {
     run: u64,
     site: Site,
-    rifle: bool,
+    rifle: Option<usize>,
+    balance: i64,
+    bought: u8,
     recovered: u8,
     missing: u8,
     bag: u8,
@@ -110,7 +112,9 @@ impl Payroll {
                 run: self.closed + 1,
                 site,
                 missing: self.sold[site.index()],
-                rifle: false,
+                rifle: None,
+                balance: self.cash,
+                bought: 0,
                 recovered: 0,
                 bag: 0,
                 returned: false,
@@ -144,6 +148,7 @@ impl Payroll {
             return None;
         }
         self.closed = m.run;
+        self.cash = m.balance;
         let gross = if lost {
             self.debt = self.debt.saturating_add(450);
             0
@@ -164,12 +169,131 @@ pub enum Action {
     Dock,
     Recover(usize),
 }
+
+use wolf_engine::guntest_weapon::{WeaponSpec, WeaponState, AK102_GAMEPLAY_PROFILE as WF};
+pub const ARMS: [(&str, WeaponSpec, u16); 4] = [
+    ("WF516", WF, 18),
+    (
+        "C24",
+        WeaponSpec {
+            magazine_capacity: 24,
+            rounds_per_minute: 800,
+            reload_seconds: 1.65,
+            recoil_per_shot: 0.052,
+            ..WF
+        },
+        13,
+    ),
+    (
+        "H45",
+        WeaponSpec {
+            magazine_capacity: 45,
+            rounds_per_minute: 480,
+            reload_seconds: 2.45,
+            recoil_per_shot: 0.095,
+            ..WF
+        },
+        21,
+    ),
+    (
+        "L12",
+        WeaponSpec {
+            magazine_capacity: 12,
+            rounds_per_minute: 200,
+            reload_seconds: 2.25,
+            recoil_per_shot: 0.14,
+            semi_automatic: true,
+            ..WF
+        },
+        34,
+    ),
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Supply {
+    Rifle,
+    Carbine,
+    Marksman,
+    Plates,
+    Ammo,
+}
+impl Supply {
+    pub const ALL: [Self; 5] = [
+        Self::Rifle,
+        Self::Carbine,
+        Self::Marksman,
+        Self::Plates,
+        Self::Ammo,
+    ];
+    pub fn offer(self) -> (&'static str, i64) {
+        match self {
+            Self::Rifle => ("WF516", 160),
+            Self::Carbine => ("C24", 110),
+            Self::Marksman => ("L12", 210),
+            Self::Plates => ("ARMOR", 90),
+            Self::Ammo => ("AMMO", 35),
+        }
+    }
+}
 impl Drill {
+    pub fn weapon_name(&self) -> &'static str {
+        self.shift
+            .as_ref()
+            .map_or("WF516", |m| m.rifle.map_or("PM", |i| ARMS[i].0))
+    }
+    pub(super) fn shot_damage(&self) -> u16 {
+        self.shift
+            .as_ref()
+            .map_or(18, |m| m.rifle.map_or(14, |i| ARMS[i].2))
+    }
+    pub fn dock_balance(&self) -> Option<i64> {
+        (self.action() == Some(Action::Dock)).then(|| self.shift.as_ref().unwrap().balance)
+    }
+    pub fn supplied(&self, item: Supply) -> bool {
+        self.shift.as_ref().is_some_and(|m| {
+            m.bought & (1 << item as u8) != 0
+                || (matches!(item, Supply::Rifle | Supply::Carbine | Supply::Marksman)
+                    && m.rifle.is_some())
+        })
+    }
+    pub fn buy(&mut self, item: Supply) -> bool {
+        let price = item.offer().1;
+        if self.dock_balance().is_none_or(|v| v < price) || self.supplied(item) {
+            return false;
+        }
+        let m = self.shift.as_mut().unwrap();
+        m.balance -= price;
+        m.bought |= 1 << item as u8;
+        match item {
+            Supply::Rifle | Supply::Carbine | Supply::Marksman => {
+                let i = match item {
+                    Supply::Carbine => 1,
+                    Supply::Marksman => 3,
+                    _ => 0,
+                };
+                m.rifle = Some(i);
+                self.equip(i, ARMS[i].1.magazine_capacity);
+            }
+            Supply::Plates => self.squad.patient.reinforce(),
+            Supply::Ammo => self
+                .weapon
+                .add_reserve(m.rifle.map_or(16, |i| 2 * ARMS[i].1.magazine_capacity)),
+        }
+        true
+    }
+    fn equip(&mut self, i: usize, ammo: u16) {
+        // A new weapon accepts a fresh supply order.
+        self.shift.as_mut().unwrap().bought &= !(1 << Supply::Ammo as u8);
+        let spec = ARMS[i].1;
+        self.weapon = WeaponState::new(spec, ammo, spec.magazine_capacity).expect("station weapon");
+        self.weapon_frame = Default::default();
+        self.visual_bolt_left = 0.;
+    }
+
     pub fn site(&self) -> Option<Site> {
         self.shift.as_ref().map(|m| m.site)
     }
     pub fn pistol(&self) -> bool {
-        self.shift.as_ref().is_some_and(|m| !m.rifle)
+        self.shift.as_ref().is_some_and(|m| m.rifle.is_none())
     }
     pub fn station(&self) -> Option<(Vec2, u8)> {
         self.shift
@@ -221,18 +345,11 @@ impl Drill {
                     a.looted = true;
                     m.recovered |= 1 << i;
                     let ammo = a.magazine();
-                    if !m.rifle {
-                        m.rifle = true;
-                        self.weapon = wolf_engine::guntest_weapon::WeaponState::new(
-                            wolf_engine::guntest_weapon::AK102_GAMEPLAY_PROFILE,
-                            ammo,
-                            30,
-                        )
-                        .expect("valid recovered rifle");
-                        self.weapon_frame = Default::default();
-                        self.visual_bolt_left = 0.;
+                    if m.rifle.is_none() {
+                        m.rifle = Some(i);
+                        self.equip(i, ammo);
                     } else {
-                        self.weapon.add_reserve(ammo + 30);
+                        self.weapon.add_reserve(ammo + ARMS[i].1.magazine_capacity);
                     }
                 }
             }
@@ -242,6 +359,67 @@ impl Drill {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn choose_one_long_gun_without_reselling_company_gear() {
+        for (item, i) in [
+            (Supply::Rifle, 0),
+            (Supply::Carbine, 1),
+            (Supply::Marksman, 3),
+        ] {
+            let mut pay = Payroll {
+                cash: 500,
+                ..Default::default()
+            };
+            let mut d = pay.launch();
+            assert!(d.buy(item));
+            assert!(!d.buy(Supply::Carbine));
+            assert_eq!(d.weapon_name(), ARMS[i].0);
+            assert_eq!(d.ammo().0, ARMS[i].1.magazine_capacity);
+            d.interact();
+            assert_eq!(pay.settle(&d).unwrap().gross, 0);
+            assert_eq!(pay.cash, 500 - item.offer().1);
+        }
+    }
+    #[test]
+    fn dock_issues_once_and_settles_on_death() {
+        let mut pay = Payroll {
+            cash: 285,
+            ..Default::default()
+        };
+        let mut d = pay.launch();
+        d.player.position = ITEMS[0].pos;
+        assert!(!d.buy(Supply::Ammo));
+        d.player.position = SPAWN;
+        let old = d.medical_telemetry();
+        assert!(d.buy(Supply::Plates));
+        assert!(d.medical_telemetry()[21] > old[21]);
+        assert!(!d.buy(Supply::Plates));
+        assert!(d.buy(Supply::Rifle));
+        assert!(d.buy(Supply::Ammo));
+        assert_eq!(d.ammo(), (30, 90));
+        assert_eq!(d.dock_balance(), Some(0));
+        assert!(pay.settle(&d).is_none());
+        d.squad.patient.wound(0, 1000., 1);
+        assert!(!d.buy(Supply::Ammo));
+        assert!(pay.settle(&d).unwrap().lost);
+        assert_eq!((pay.cash, pay.debt), (0, 450));
+        assert!(pay.settle(&d).is_none());
+        assert!(!pay.launch().buy(Supply::Ammo));
+    }
+    #[test]
+    fn each_guard_drops_its_own_profile() {
+        for (i, (name, spec, damage)) in ARMS.into_iter().enumerate() {
+            let mut d = Payroll::default().launch();
+            let a = &mut d.squad.team[i];
+            a.health = 0;
+            a.down = 1.;
+            d.player.position = a.pos;
+            d.interact();
+            assert_eq!(d.weapon_name(), name);
+            assert_eq!(d.shot_damage(), damage);
+            assert_eq!(d.ammo(), (spec.magazine_capacity, spec.magazine_capacity));
+        }
+    }
     #[test]
     fn pm_only_in_station_and_checkpoint_round_trip() {
         let mut pay = Payroll::default();
