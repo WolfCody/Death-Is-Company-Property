@@ -44,26 +44,14 @@ fn decode(raw: &str) -> Settings {
 }
 
 pub(crate) fn store(dir: &Path, prefs: Settings) -> io::Result<()> {
-    use std::io::Write;
-    let file = dir.join(FILE);
-    let tmp = file.with_extension("tmp");
-    let look = prefs.look.percent();
-    let write = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        writeln!(
-            f,
-            "{HEADER}\nsfx={}\nlook={look}\nbodycam={}\nfps={}",
-            u8::from(prefs.sfx),
-            u8::from(prefs.bodycam),
-            prefs.fps.as_hz()
-        )?;
-        f.sync_all()?;
-        fs::rename(&tmp, &file)
-    })();
-    if write.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    write
+    let contents = format!(
+        "{HEADER}\nsfx={}\nlook={}\nbodycam={}\nfps={}\n",
+        u8::from(prefs.sfx),
+        prefs.look.percent(),
+        u8::from(prefs.bodycam),
+        prefs.fps.as_hz()
+    );
+    crate::storage::replace(&dir.join(FILE), &contents)
 }
 
 #[cfg(test)]

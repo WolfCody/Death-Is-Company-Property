@@ -722,7 +722,10 @@ pub fn run(app: AndroidApp) {
             }
         }
     }
-    let mut saved = ui.payroll.clone();
+    // Keep unreadable saves intact until they can be loaded again.
+    ui.terminal.save_error |= preferences_dir.is_none();
+    let mut checkpoint =
+        (!ui.terminal.save_error).then(|| crate::payroll_save::Checkpoint::new(ui.payroll.clone()));
     // Decode the shared banks away from the first trigger/footstep.
     if ui.terminal.settings().sfx {
         let _ = std::thread::Builder::new()
@@ -761,6 +764,11 @@ pub fn run(app: AndroidApp) {
         } else {
             photo_job.is_some().then_some(Duration::from_millis(8))
         };
+        let retry = checkpoint
+            .as_ref()
+            .filter(|_| resumed)
+            .and_then(|save| save.retry_in(Instant::now()));
+        let deadline = deadline.into_iter().chain(retry).min();
         app.poll_events(deadline, |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) => {
                 gpu = None;
@@ -989,20 +997,14 @@ pub fn run(app: AndroidApp) {
                 audio_failed = false;
             }
         }
-        if ui.payroll != saved {
-            if let Some(dir) = &preferences_dir {
-                match crate::payroll_save::store(dir, &ui.payroll) {
-                    Ok(()) => ui.terminal.save_error = false,
-                    Err(e) => {
-                        ui.terminal.save_error = true;
-                        log::warn!("Payroll save: {e}");
-                    }
+        if let (Some(save), Some(dir)) = (&mut checkpoint, &preferences_dir) {
+            if let Some(result) = save.flush(dir, &ui.payroll, now) {
+                ui.terminal.save_error = result.is_err();
+                if let Err(e) = result {
+                    log::warn!("Payroll save: {e}");
                 }
-            } else {
-                ui.terminal.save_error = true;
+                redraw = true;
             }
-            saved = ui.payroll.clone();
-            redraw = true;
         }
         ui.alpha = accumulated.as_secs_f32() / TICK.as_secs_f32();
         clock = now;
