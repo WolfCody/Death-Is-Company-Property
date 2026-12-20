@@ -1006,7 +1006,17 @@ pub fn station_overlay(
                 TEAL,
             ),
             Some(Action::Locked) => ("----", "СНАЧАЛА К РАМКЕ".to_owned(), RED),
-            Some(Action::Recover(i)) => ("TAKE", format!("{} / RECOVER", ARMS[i].0), TEAL),
+            Some(Action::Recover(i)) => (
+                "TAKE",
+                format!(
+                    "{} / RECOVER",
+                    ARMS[wolf_engine::guntest_weapon::guard_role(i)].0
+                ),
+                TEAL,
+            ),
+            Some(Action::Take(0)) if site == wolf_engine::noon::Site::Vault => {
+                ("TAKE", "COIL / БЕЗ +240 КР".to_owned(), AMBER)
+            }
             Some(Action::Take(0)) => ("TAKE", "COIL +80 / МАРШРУТ ВЫКЛ".to_owned(), AMBER),
             Some(Action::Take(i)) => (
                 "TAKE",
@@ -1033,7 +1043,8 @@ pub fn station_overlay(
         );
         for item in Supply::ALL {
             let r = supply_slot(item);
-            let (name, price) = item.offer();
+            let name = item.offer().0;
+            let price = drill.issue_cost(item);
             let done = drill.supplied(item);
             let color = if done {
                 TEAL
@@ -1052,6 +1063,8 @@ pub fn station_overlay(
                     "ISSUED"
                 }
                 .to_owned()
+            } else if price == 0 {
+                "OWNED".to_owned()
             } else {
                 format!("{price} CR")
             };
@@ -1062,7 +1075,16 @@ pub fn station_overlay(
     p.fill(super::rect(150, 176, 180, 11), panel);
     p.text(240 - line.chars().count() * 4, 178, &line, color);
     p.fill(super::rect(106, 56, 64, 66), panel);
-    p.text(108, 112, site.name(), TEAL);
+    if site == wolf_engine::noon::Site::Vault {
+        p.text(
+            108,
+            112,
+            &format!("17  {}/3", drill.completed_steps()),
+            if drill.guide_powered() { TEAL } else { AMBER },
+        );
+    } else {
+        p.text(108, 112, site.name(), TEAL);
+    }
     for (i, &wall) in site.grid().iter().enumerate() {
         if wall {
             p.fill(super::rect(107 + i % W * 2, 57 + i / W * 2, 2, 2), MUTED);

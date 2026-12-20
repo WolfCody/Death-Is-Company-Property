@@ -674,7 +674,7 @@ mod tests {
             .take(5)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON8", "NOON6", 1);
+            .replacen("NOON9", "NOON6", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         assert!(Payroll::decode(&format!("{} 1", p.encode())).is_none());
         p.market.vouchers = 1;

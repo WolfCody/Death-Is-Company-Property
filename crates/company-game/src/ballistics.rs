@@ -6,7 +6,7 @@ type Point = [f32; 3];
 const RANGE: f32 = 40.;
 // At 150 m/s even a diagonal crossing finishes before the next VK8 shot.
 // Spare slots allow a weapon swap while the last volley is still in flight.
-pub(super) const CAPACITY: usize = 32;
+pub(super) const CAPACITY: usize = 8 + 4 * wolf_engine::guntest_weapon::MAX_GUARDS;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Round {
     pub trace: DrillTrace,

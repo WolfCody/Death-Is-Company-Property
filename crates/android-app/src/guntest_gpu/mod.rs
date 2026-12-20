@@ -98,13 +98,19 @@ fn fixed_vertices(station: Option<wolf_engine::noon::Site>) -> Vec<Vertex> {
 
 fn dynamic_vertices(
     out: &mut Vec<Vertex>,
+    station: Option<wolf_engine::noon::Site>,
     fighters: &[EnemyPose],
     traces: &[Trace],
     view: [V3; 4],
     scale: [f32; 2],
 ) {
     out.clear();
-    for (id, pose) in fighters.iter().take(4).copied().enumerate() {
+    for (id, pose) in fighters
+        .iter()
+        .take(wolf_engine::guntest_weapon::MAX_GUARDS)
+        .copied()
+        .enumerate()
+    {
         // Cull before expanding the articulated rig and 1,704 rifle faces.
         // A conservative sphere covers lean, stride, rifle and knockdown.
         let delta = [
@@ -119,6 +125,9 @@ fn dynamic_vertices(
                 plane(view[i + 1]).abs() * scale[i] > z + 2. * (1. + scale[i] * scale[i]).sqrt()
             })
         {
+            continue;
+        }
+        if station.is_some_and(|site| site.hides_guard([view[0][0], view[0][1]], pose.pos)) {
             continue;
         }
         fighter_triangles(id, pose, |p, c| {
@@ -508,7 +517,14 @@ impl ArenaGpu {
         let view = basis(camera);
         let fy = 1.376_381_9;
         let scale = [fy * h as f32 / w as f32, fy];
-        dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
+        dynamic_vertices(
+            &mut self.dynamic,
+            self.station,
+            fighters,
+            traces,
+            view,
+            scale,
+        );
         if let Some((site, missing)) = station {
             for f in site.loot_faces(missing) {
                 let [a, b, c, d] = f.corners;

@@ -85,9 +85,9 @@ pub(super) struct NoiseStimulus {
     pub intensity: f32,
 }
 
-pub const COUNT: usize = 4;
+use wolf_engine::guntest_weapon::{guard_role, MAX_GUARDS as COUNT};
 pub const FIRST: u64 = 301;
-pub const SPAWNS: [Vec2; COUNT] = [
+pub const SPAWNS: [Vec2; 4] = [
     Vec2::new(12.5, 12.5),
     Vec2::new(6.5, 14.5),
     Vec2::new(20.5, 15.5),
@@ -187,10 +187,11 @@ pub struct Agent {
     radio: f32,
     seed: u32,
     patrol: usize,
+    post: Option<Vec2>,
 }
 impl Agent {
     fn new(i: usize) -> Self {
-        let pos = SPAWNS[i];
+        let pos = SPAWNS[i % SPAWNS.len()];
         Self {
             pos,
             face: Vec2::new(0., -1.),
@@ -216,6 +217,7 @@ impl Agent {
             radio: 0.,
             seed: 771 + i as u32 * 307,
             patrol: i * 3,
+            post: None,
         }
     }
     pub fn magazine(&self) -> u16 {
@@ -251,11 +253,15 @@ impl Agent {
         visible: bool,
         station: bool,
     ) {
+        // Archive watch can react to a call across the deck without
+        // abandoning the seal or the extraction corridor to chase it.
+        let post = self.post;
+        let local = |p: Vec2| post.is_none_or(|base| p.distance(base) <= 5.2);
         let Some(t) = self.memory else {
             if diff(self.goal, self.pos).length() < 0.45 {
                 self.patrol = (self.patrol + 5) % POSTS.len();
                 for _ in 0..POSTS.len() {
-                    if g.can_occupy(POSTS[self.patrol], 0.23) {
+                    if local(POSTS[self.patrol]) && g.can_occupy(POSTS[self.patrol], 0.23) {
                         self.goal = POSTS[self.patrol];
                         break;
                     }
@@ -265,8 +271,12 @@ impl Agent {
             return;
         };
         let hide = self.interrupted();
-        let flanking = (i == 1 || (!station && i == 2)) && self.seen > 1.;
-        let preferred = if station { [7., 3., 5., 13.][i] } else { 7. };
+        let flanking = (guard_role(i) == 1 || (!station && i == 2)) && self.seen > 1.;
+        let preferred = if station {
+            [7., 3., 5., 13.][guard_role(i)]
+        } else {
+            7.
+        };
         let mut best = f32::NEG_INFINITY;
         if visible
             && !hide
@@ -276,8 +286,9 @@ impl Agent {
             self.goal = self.pos;
             return;
         }
-        for p in POSTS.into_iter().chain([t, self.pos]) {
-            if !g.can_occupy(p, 0.23)
+        for p in POSTS.into_iter().chain([t, self.pos]).chain(post) {
+            if !local(p)
+                || !g.can_occupy(p, 0.23)
                 || posts
                     .iter()
                     .enumerate()
@@ -337,7 +348,7 @@ impl Default for Squad {
         Self {
             shots: [None; COUNT],
             team: std::array::from_fn(Agent::new),
-            active: COUNT,
+            active: SPAWNS.len(),
             patient: Condition::default(),
             station: None,
             time: 0.,
@@ -354,8 +365,11 @@ impl Default for Squad {
 impl Squad {
     pub(super) fn configure_station(&mut self, site: Site) {
         self.station = Some(site);
+        self.active = site.guards().len();
         for (i, a) in self.team[..self.active].iter_mut().enumerate() {
             a.pos = site.guards()[i];
+            a.post = (site == Site::Vault && i >= 4).then_some(a.pos);
+            let i = guard_role(i);
             a.goal = a.pos;
             a.waypoint = a.pos;
             a.mag = ARMS[i].1.magazine_capacity as u8;
@@ -424,6 +438,7 @@ impl Squad {
         }
         let mut standing = 0;
         for (i, a) in self.team[..self.active].iter_mut().enumerate() {
+            let role = guard_role(i);
             a.flash = (a.flash - dt).max(0.);
             let alive = a.health > 0;
             let old = a.pos;
@@ -439,7 +454,7 @@ impl Squad {
                     a.reload = (a.reload - dt).max(0.);
                     if a.reload == 0. {
                         a.mag = if hard {
-                            ARMS[i].1.magazine_capacity as u8
+                            ARMS[role].1.magazine_capacity as u8
                         } else {
                             12
                         };
@@ -532,7 +547,7 @@ impl Squad {
                     let dir = unit(diff(a.waypoint, a.pos));
                     let step = dt
                         * if hard && a.memory.is_some() && !sees {
-                            [2.6, 3.2, 1.9, 2.9][i]
+                            [2.6, 3.2, 1.9, 2.9][role]
                         } else if a.memory.is_none() {
                             0.81
                         } else if sees {
@@ -570,7 +585,8 @@ impl Squad {
                         || d > line.length()
                         || dot(v, side(facing)).abs() > 0.43
                 });
-                let [reach, lateral, height] = wolf_engine::guntest_weapon::guard_socket(i, hard);
+                let [reach, lateral, height] =
+                    wolf_engine::guntest_weapon::guard_socket(role, hard);
                 let muzzle =
                     eye + a.face * reach.min(line.length() * 0.68) + side(a.face) * lateral;
                 if sees
@@ -592,7 +608,12 @@ impl Squad {
                     {
                         if a.burst == 0 {
                             a.burst = if hard {
-                                a.mag
+                                // Staggered bursts leave a gap for breaking contact on crowded decks.
+                                if self.active > 4 {
+                                    a.mag.min([4, 5, 6, 2][role])
+                                } else {
+                                    a.mag
+                                }
                             } else if dist > 10. {
                                 2
                             } else {
@@ -605,7 +626,7 @@ impl Squad {
                         self.fire_origin = muzzle;
                         let moving = diff(old, a.pos).length() / dt.max(0.001);
                         let cone = if hard {
-                            [0.24, 0.34, 0.29, 0.19][i]
+                            [0.24, 0.34, 0.29, 0.19][role]
                                 + 0.027 * dist
                                 + speed * 0.062
                                 + moving * 0.08
@@ -618,14 +639,14 @@ impl Squad {
                         self.shots[i] = Some(GuardShot {
                             from: [muzzle.x, muzzle.y, height],
                             aim: [aim.x, aim.y, z],
-                            damage: (if hard { ARMS[i].2 as f32 - 2. } else { 16. })
+                            damage: (if hard { ARMS[role].2 as f32 - 2. } else { 16. })
                                 + a.dice() * 8.,
                         });
                         a.burst -= 1;
                         a.mag -= 1;
                         a.cooldown = if a.burst > 0 {
                             if hard {
-                                60. / ARMS[i].1.rounds_per_minute as f32
+                                60. / ARMS[role].1.rounds_per_minute as f32
                             } else {
                                 0.119
                             }
@@ -633,7 +654,11 @@ impl Squad {
                             0.72 + a.dice() * 0.52
                         };
                         if a.mag == 0 {
-                            a.reload = if hard { ARMS[i].1.reload_seconds } else { 2.45 };
+                            a.reload = if hard {
+                                ARMS[role].1.reload_seconds
+                            } else {
+                                2.45
+                            };
                             a.burst = 0;
                             a.think = 0.;
                         }

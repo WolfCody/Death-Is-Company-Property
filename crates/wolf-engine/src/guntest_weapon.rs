@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Real-time weapon timers and recoil state. Values are game-balance units.
 
+pub const MAX_GUARDS: usize = 8;
+/// Each slot has a stable identity for wounds and trophies. Repeated roles
+/// share weapon, rig, armour and muzzle dimensions across both renderers.
+pub fn guard_role(slot: usize) -> usize {
+    [0, 1, 2, 3, 1, 0, 2, 1][slot]
+}
+
 /// Muzzle position in the upright guard rig (forward, lateral, height).
 pub fn guard_socket(id: usize, station: bool) -> [f32; 3] {
     let reach = if station {

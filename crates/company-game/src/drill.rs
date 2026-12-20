@@ -384,7 +384,7 @@ impl Drill {
             self.audio.hostile = Some(HostileReport {
                 distance,
                 pan: (dot(offset, right) / distance.max(0.01)).clamp(-1., 1.),
-                voice: self.squad.shooter as u8,
+                voice: wolf_engine::guntest_weapon::guard_role(self.squad.shooter) as u8,
             });
         }
     }

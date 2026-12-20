@@ -48,7 +48,11 @@ impl Terminal {
                 "ПТ-6 ПРЯМО. ПУЛЬТ СПРАВА.".into(),
             ];
         };
-        let line = if r.lost {
+        let line = if r.lost && self.payroll.armory().licensed() {
+            "НОВОЕ ТЕЛО. ДОПУСК ТОТ ЖЕ"
+        } else if r.live_seal {
+            "ДЖЕК, ДАТА ЗАВТРАШНЯЯ."
+        } else if r.lost {
             "СНОВА ЖИВ. ГРУЗ ПОТЕРЯН."
         } else if r.trophies > 0 {
             "ПО 180 КР ЗА СТВОЛ."
@@ -150,6 +154,9 @@ impl Terminal {
             }
             if r.premium > 0 {
                 row("ВЫПЛАТА ПО ЗАКАЗУ", r.premium);
+            }
+            if r.live_seal {
+                row("ПЕЧАТЬ АРХИВА", company_game::story::LIVE_BONUS);
             }
             if r.lost {
                 row("НОВЫЙ ДОЛГ", 450);

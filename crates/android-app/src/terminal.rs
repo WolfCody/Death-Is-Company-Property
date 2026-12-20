@@ -658,7 +658,7 @@ impl GpuWindow {
             scene,
             egl,
             hud: vec![[0; 4]; n],
-            fighters: Vec::with_capacity(4),
+            fighters: Vec::with_capacity(wolf_engine::guntest_weapon::MAX_GUARDS),
             smoke: Vec::with_capacity(32),
         })
     }
@@ -1332,15 +1332,52 @@ mod tests {
         }
     }
     #[test]
+    fn registry_touch_cancel_purchase_reload_and_free_vault_deployment() {
+        use company_game::drill::shift::{Payroll, Supply};
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        ui.terminal.payroll.cash = 3180;
+        for (x, y) in [(285., 155.), (260., 215.), (140., 56.), (38., 212.)] {
+            tap(&mut ui, x, y);
+        }
+        assert_eq!(ui.terminal.payroll.cash, 3180);
+        assert!(!ui.terminal.payroll.armory().licensed());
+        for (x, y) in [(140., 56.), (240., 210.), (120., 175.), (250., 210.)] {
+            tap(&mut ui, x, y);
+        }
+        assert_eq!(
+            ui.terminal.payroll.armory().selected(),
+            Some(Supply::Breaker)
+        );
+        assert_eq!(ui.terminal.payroll.cash, 0);
+        let record = ui.terminal.payroll.encode();
+        let mut ui = AppUi::new();
+        ui.terminal.payroll = Payroll::decode(&record).unwrap();
+        dispatch(&mut ui);
+        for (x, y) in [(170., 155.), (117., 166.), (280., 210.)] {
+            tap(&mut ui, x, y);
+        }
+        let d = ui.drill.as_ref().unwrap();
+        assert_eq!(d.site().unwrap().name(), "VAULT");
+        assert_eq!(d.hostile_count(), 8);
+        assert_eq!(d.dock_balance(), Some(0));
+        assert_eq!(d.ammo(), (8, 16));
+        assert!(d.shotgun());
+        ui.frame(true);
+        tap(&mut ui, 387., 52.);
+        assert_eq!(ui.terminal.payroll.cash, 0);
+        assert_eq!(ui.terminal.payroll.last.unwrap().expenses, 0);
+    }
+    #[test]
     fn relay_touch_route_hides_supply_controls_while_aiming() {
         let mut ui = AppUi::new();
         dispatch(&mut ui);
-        for (x, y) in [(170., 155.), (120., 155.), (280., 210.)] {
+        for (x, y) in [(170., 155.), (120., 130.), (280., 210.)] {
             tap(&mut ui, x, y);
         }
         let d = ui.drill.as_ref().unwrap();
         assert_eq!(d.site().unwrap().name(), "RELAY");
-        assert_eq!(d.hostile_count(), 4);
+        assert_eq!(d.hostile_count(), 6);
         tap(&mut ui, 380., 116.);
         for _ in 0..30 {
             ui.step();
