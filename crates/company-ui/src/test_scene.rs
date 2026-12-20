@@ -180,8 +180,17 @@ impl SceneRenderer {
         lighting: ArenaLighting,
         fighters: impl IntoIterator<Item = EnemyPose>,
     ) {
+        let station = self.station;
         self.render_with(pixels, width, height, camera, lighting, |view| {
-            for (id, pose) in fighters.into_iter().take(4).enumerate() {
+            for (id, pose) in fighters
+                .into_iter()
+                .take(wolf_engine::guntest_weapon::MAX_GUARDS)
+                .enumerate()
+            {
+                if station.is_some_and(|(site, _)| site.hides_guard([camera.x, camera.y], pose.pos))
+                {
+                    continue;
+                }
                 guntest_rig::emit(id, pose, true, |p, mut color| {
                     let tagged = color == [251, 72, 40, 255]
                         || color == [255, 191, 102, 255]

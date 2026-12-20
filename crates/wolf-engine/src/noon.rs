@@ -204,6 +204,43 @@ const RELAY: &[[usize; 4]] = &[
     [10, 23, 11, 25],
     [16, 23, 17, 25],
 ];
+// Vault 17. The front desk shields both disembarkation lanes.
+// Through-route between separate seal rooms, parallel stacks, two rear entrances.
+const VAULT: &[[usize; 4]] = &[
+    [0, 0, 27, 1],
+    [0, 25, 27, 26],
+    [0, 1, 1, 25],
+    [26, 1, 27, 25],
+    [9, 1, 10, 5],
+    [17, 1, 18, 5],
+    [10, 6, 17, 7],
+    [1, 4, 6, 5],
+    [21, 4, 26, 5],
+    [5, 5, 6, 7],
+    [21, 5, 22, 7],
+    [7, 7, 8, 11],
+    [19, 7, 20, 11],
+    [3, 8, 5, 9],
+    [22, 8, 24, 9],
+    [10, 9, 12, 13],
+    [15, 9, 17, 13],
+    [3, 11, 5, 15],
+    [22, 11, 24, 15],
+    [5, 13, 9, 14],
+    [18, 13, 22, 14],
+    [12, 14, 15, 15],
+    [7, 16, 9, 20],
+    [18, 16, 20, 20],
+    [11, 17, 12, 21],
+    [15, 17, 16, 21],
+    [1, 17, 5, 18],
+    [22, 17, 26, 18],
+    [3, 20, 5, 23],
+    [22, 20, 24, 23],
+    [6, 22, 10, 23],
+    [17, 22, 21, 23],
+    [12, 21, 15, 22],
+];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Site {
     #[default]
@@ -213,15 +250,17 @@ pub enum Site {
     Ferry,
     Tanker,
     Relay,
+    Vault,
 }
 impl Site {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Noon,
         Self::Cargo,
         Self::Repair,
         Self::Ferry,
         Self::Tanker,
         Self::Relay,
+        Self::Vault,
     ];
     pub const fn index(self) -> usize {
         match self {
@@ -231,6 +270,7 @@ impl Site {
             Self::Ferry => 3,
             Self::Tanker => 4,
             Self::Relay => 5,
+            Self::Vault => 6,
         }
     }
     pub fn next(self) -> Self {
@@ -244,6 +284,7 @@ impl Site {
             Self::Ferry => "FERRY",
             Self::Tanker => "TANKER",
             Self::Relay => "RELAY",
+            Self::Vault => "VAULT",
         }
     }
     fn walls(self) -> &'static [[usize; 4]] {
@@ -254,10 +295,18 @@ impl Site {
             Self::Ferry => FERRY,
             Self::Tanker => TANKER,
             Self::Relay => RELAY,
+            Self::Vault => VAULT,
         }
     }
     pub const fn loot(self) -> [Vec2; 5] {
         match self {
+            Self::Vault => [
+                Vec2::new(11.5, 4.5),
+                Vec2::new(2.5, 10.5),
+                Vec2::new(24.5, 12.5),
+                Vec2::new(5.5, 21.5),
+                Vec2::new(13.5, 23.5),
+            ],
             Self::Relay => [
                 Vec2::new(13.5, 6.5),
                 Vec2::new(3.5, 10.5),
@@ -296,48 +345,93 @@ impl Site {
             ],
         }
     }
-    pub const fn guards(self) -> [Vec2; 4] {
+    pub fn guards(self) -> &'static [Vec2] {
         match self {
-            Self::Relay => [
-                Vec2::new(10.5, 10.5),
-                Vec2::new(5.5, 11.5),
-                Vec2::new(20.5, 17.5),
-                Vec2::new(14.5, 19.5),
-            ],
-            Self::Ferry => [
-                Vec2::new(13.5, 11.5),
-                Vec2::new(5.5, 10.5),
-                Vec2::new(23.5, 15.5),
-                Vec2::new(17.5, 22.5),
-            ],
-            Self::Tanker => [
-                Vec2::new(13.5, 7.5),
-                Vec2::new(3.5, 12.5),
-                Vec2::new(23.5, 16.5),
-                Vec2::new(12.5, 22.5),
-            ],
-            Self::Noon => [
-                Vec2::new(12.5, 12.5),
-                Vec2::new(6.5, 14.5),
-                Vec2::new(20.5, 15.5),
-                Vec2::new(14.5, 22.5),
-            ],
-            Self::Cargo => [
-                Vec2::new(13.5, 12.5),
-                Vec2::new(6.5, 13.5),
-                Vec2::new(20.5, 17.5),
-                Vec2::new(14.5, 22.5),
-            ],
-            Self::Repair => [
-                Vec2::new(14.5, 11.5),
-                Vec2::new(6.5, 15.5),
-                Vec2::new(20.5, 15.5),
-                Vec2::new(15.5, 22.5),
-            ],
+            Self::Vault => {
+                &const {
+                    [
+                        Vec2::new(9.5, 9.5),
+                        Vec2::new(4.5, 10.5),
+                        Vec2::new(17.5, 14.5),
+                        Vec2::new(13.5, 18.5),
+                        Vec2::new(21.5, 9.5),
+                        Vec2::new(6.5, 16.5),
+                        Vec2::new(14.5, 23.5),
+                        Vec2::new(21.5, 20.5),
+                    ]
+                }
+            }
+            Self::Relay => {
+                &const {
+                    [
+                        Vec2::new(10.5, 10.5),
+                        Vec2::new(5.5, 11.5),
+                        Vec2::new(20.5, 17.5),
+                        Vec2::new(14.5, 19.5),
+                        Vec2::new(6.5, 19.5),
+                        Vec2::new(21.5, 9.5),
+                    ]
+                }
+            }
+            Self::Ferry => {
+                &const {
+                    [
+                        Vec2::new(13.5, 11.5),
+                        Vec2::new(5.5, 10.5),
+                        Vec2::new(23.5, 15.5),
+                        Vec2::new(17.5, 22.5),
+                    ]
+                }
+            }
+            Self::Tanker => {
+                &const {
+                    [
+                        Vec2::new(13.5, 7.5),
+                        Vec2::new(3.5, 12.5),
+                        Vec2::new(23.5, 16.5),
+                        Vec2::new(12.5, 22.5),
+                    ]
+                }
+            }
+            Self::Noon => {
+                &const {
+                    [
+                        Vec2::new(12.5, 12.5),
+                        Vec2::new(6.5, 14.5),
+                        Vec2::new(20.5, 15.5),
+                        Vec2::new(14.5, 22.5),
+                    ]
+                }
+            }
+            Self::Cargo => {
+                &const {
+                    [
+                        Vec2::new(13.5, 12.5),
+                        Vec2::new(6.5, 13.5),
+                        Vec2::new(20.5, 17.5),
+                        Vec2::new(14.5, 22.5),
+                    ]
+                }
+            }
+            Self::Repair => {
+                &const {
+                    [
+                        Vec2::new(14.5, 11.5),
+                        Vec2::new(6.5, 15.5),
+                        Vec2::new(20.5, 15.5),
+                        Vec2::new(15.5, 22.5),
+                    ]
+                }
+            }
         }
     }
     fn palette(self) -> (C, C, C) {
         match self {
+            Self::Vault => (
+                [0.17, 0.25, 0.24, 0.635],
+                [0.65, 0.38, 0.22, 0.635],
+                [0.42, 1.0, 0.73, 0.641],
+            ),
             Self::Relay => (
                 [0.17, 0.19, 0.31, 0.635],
                 [0.46, 0.24, 0.58, 0.635],
@@ -379,6 +473,35 @@ impl Site {
             v
         })
     }
+    /// Cull a whole actor only when one full-height bulkhead covers its
+    /// entire footprint, including a leaned weapon or a falling body.
+    pub fn hides_guard(self, eye: [f32; 2], pos: [f32; 2]) -> bool {
+        const R: f32 = 2.1;
+        let d = [pos[0] - eye[0], pos[1] - eye[1]];
+        // Project the enclosing square onto the near wall face. If the
+        // extremal rays both hit this face, all intermediate rays do too.
+        self.walls().iter().skip(4).any(|wall| {
+            (0..2).any(|axis| {
+                let near = d[axis].abs() - R;
+                if near <= 0.0 {
+                    return false;
+                }
+                let j = 1 - axis;
+                let plane = wall[if d[axis] > 0.0 { axis } else { axis + 2 }] as f32;
+                let depth = (plane - eye[axis]) * d[axis].signum();
+                if depth < 0.1 || depth >= near {
+                    return false;
+                }
+                let far = d[axis].abs() + R;
+                let left = d[j] - R;
+                let right = d[j] + R;
+                eye[j] + depth * left / if left < 0.0 { near } else { far } > wall[j] as f32 + 0.01
+                    && eye[j] + depth * right / if right > 0.0 { near } else { far }
+                        < (wall[j + 2] as f32) - 0.01
+            })
+        })
+    }
+
     /// Cell-centre guide for the wrist display. Flood once from each of the
     /// five work points and the dock, never allocate per rendered frame.
     pub fn guide(self, from: Vec2, target: Option<usize>) -> impl Iterator<Item = (usize, usize)> {
@@ -662,6 +785,295 @@ fn service_panel(f: &mut Vec<Face>, center: Vec2, normal: Vec2, trim: C, lamp: C
     plate(-0.25, 2.29, 0.50, 0.047, 0.052, trim);
 }
 
+// Seventeen: the reception seal is repeated inside the secure archive.
+// The ribs, sealed cold-storage drawers and twin floor circuits stop
+// short of the player's collision skin. Build once with the static deck.
+fn vault_faces(f: &mut Vec<Face>, mint: C, brass: C) {
+    let ink = [0.048, 0.073, 0.095, 0.635];
+    let bone = [1., 0.77, 0.43, 0.641];
+    let rose = [1., 0.19, 0.32, 0.641];
+    let steel = [0.29, 0.35, 0.36, 0.635];
+    for (y, sign, w) in [(6., -1., 3.25), (22., 1., 1.36), (25., -1., 2.65)] {
+        let mut stripe = |a: [f32; 2], b: [f32; 2], thickness: f32, depth: f32, color| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let k = thickness / d[0].hypot(d[1]);
+            let point = |p: [f32; 2], side: f32| {
+                [
+                    13.5 + p[0] + side * k * d[1],
+                    y + sign * depth,
+                    1.54 + p[1] - side * k * d[0],
+                ]
+            };
+            f.push(Face {
+                corners: [point(a, -1.), point(a, 1.), point(b, 1.), point(b, -1.)],
+                color,
+            });
+        };
+        stripe([-w, 0.], [w, 0.], 1.02, 0.026, ink);
+        for side in [-1., 1.] {
+            stripe([-w, side * 1.], [w, side * 1.], 0.024, 0.03, brass);
+            // An hourglass crossed by the register's "live" line.
+            stripe([-0.42, side * 0.56], [0.42, side * 0.56], 0.032, 0.05, bone);
+            stripe(
+                [-0.37, side * 0.51],
+                [0.37, -side * 0.51],
+                0.035,
+                0.054,
+                mint,
+            );
+            stripe([0.69 * side, 0.], [0.81 * side, 0.], 0.034, 0.055, rose);
+            if w > 2. {
+                for j in 0..14 {
+                    let x = side * (1.69 + 0.057 * j as f32);
+                    let r = if j % 3 == 0 { 0.021 } else { 0.009 };
+                    stripe(
+                        [x, -0.52],
+                        [x, 0.54],
+                        r,
+                        0.05,
+                        if j == 8 { rose } else { steel },
+                    );
+                }
+            }
+        }
+        for i in 0..32 {
+            let point = |n| {
+                let a = std::f32::consts::TAU * n as f32 / 32.;
+                [0.88 * a.cos(), 0.88 * a.sin()]
+            };
+            if i % 8 != 0 {
+                stripe(
+                    point(i),
+                    point(i + 1),
+                    0.026,
+                    0.047,
+                    if i < 16 { mint } else { brass },
+                );
+            }
+        }
+        if w > 2. {
+            for (a, b) in [
+                ([-1.51, 0.24], [-1.31, 0.47]),
+                ([-1.31, 0.47], [-1.31, -0.47]),
+                ([1.10, 0.43], [1.55, 0.43]),
+                ([1.55, 0.43], [1.15, -0.49]),
+            ] {
+                stripe(a, b, 0.043, 0.047, bone);
+            }
+        }
+    }
+    // Loose folios are compressed behind a stamped grille on each reader.
+    // Colour, stamp count and end caps distinguish the two seal rooms.
+    for (x, y, side, count, ink_light) in [
+        (1., 10.5, 1., 1, mint),
+        (26., 12.5, -1., 2, bone),
+        (9., 17.9, 1., 1, mint),
+        (18., 17.9, -1., 2, bone),
+        (8., 9., 1., 1, mint),
+        (19., 9., -1., 2, bone),
+    ] {
+        let mut panel = |a: f32, b: f32, c: f32, d: f32, offset: f32, color| {
+            let at: f32 = x + offset * side;
+            f.push(Face {
+                corners: [
+                    [at, y + a, b],
+                    [at, y + c, b],
+                    [at, y + c, d],
+                    [at, y + a, d],
+                ],
+                color,
+            });
+        };
+        panel(-0.97, 0.38, 0.97, 2.57, 0.065, ink);
+        panel(-0.94, 0.41, 0.94, 0.47, 0.066, ink_light);
+        for sign in [-1., 1.] {
+            panel(sign * 0.84, 0.54, sign * 0.77, 2.46, 0.067, brass);
+            for row in 0..9 {
+                let base = 0.61 + 0.21 * row as f32;
+                panel(
+                    sign * 0.48,
+                    base,
+                    sign * 0.7,
+                    base + 0.13,
+                    0.069,
+                    if row == count { rose } else { steel },
+                );
+            }
+        }
+        for n in 0..count {
+            let shift = (2 * n + 1 - count) as f32 * 0.16;
+            panel(shift - 0.06, 1.08, shift + 0.06, 2.11, 0.069, ink_light);
+        }
+        for i in 0..6 {
+            panel(
+                -0.35 + i as f32 * 0.12,
+                0.68,
+                -0.27 + i as f32 * 0.12,
+                0.81,
+                0.07,
+                if i < count { ink_light } else { steel },
+            );
+        }
+        let center = x + side * 1.5;
+        for i in 0..16 {
+            if i % 4 == 0 {
+                continue;
+            }
+            let point = |j: i32, r: f32| {
+                let a = std::f32::consts::TAU * j as f32 / 16.;
+                [center + r * a.cos(), y + r * a.sin(), 0.021]
+            };
+            f.push(Face {
+                corners: [
+                    point(i, 0.88),
+                    point(i, 0.95),
+                    point(i + 1, 0.95),
+                    point(i + 1, 0.88),
+                ],
+                color: ink_light,
+            });
+        }
+    }
+    // Recessed bays across the ends of the aisles.
+    for (x, y, w) in [
+        (13.5, 14., 1.5),
+        (13.5, 21., 1.5),
+        (6., 13., 1.),
+        (21., 13., 1.),
+        (11., 9., 1.),
+        (16., 9., 1.),
+    ] {
+        for side in [-1., 1.] {
+            let edge = x + side * (w - 0.15);
+            box_faces(
+                f,
+                [edge - 0.065, y - 0.102, 0.19],
+                [edge + 0.065, y, 2.78],
+                ink,
+            );
+            box_faces(
+                f,
+                [edge - 0.035, y - 0.108, 1.28],
+                [edge + 0.035, y - 0.103, 2.37],
+                rose,
+            );
+        }
+        for row in 0..6 {
+            let z = 0.55 + 0.33 * row as f32;
+            box_faces(
+                f,
+                [x - w + 0.32, y - 0.072, z],
+                [x + w - 0.32, y, z + 0.23],
+                ink,
+            );
+            box_faces(
+                f,
+                [x - w + 0.33, y - 0.079, z + 0.12],
+                [x + w - 0.33, y - 0.073, z + 0.22],
+                steel,
+            );
+            box_faces(
+                f,
+                [x - 0.14, y - 0.081, z + 0.05],
+                [x + 0.14, y - 0.079, z + 0.09],
+                brass,
+            );
+        }
+    }
+    // Curved cooling ribs span the central corridor.
+    for y in [2.1, 3.55, 5.05, 9.4, 10.9, 12.4, 17.4, 18.9, 20.4, 23.1] {
+        for i in 0..10 {
+            let p = |j, offset: f32, r: f32| {
+                let a = std::f32::consts::PI * j as f32 / 10.;
+                [13.5 + r * a.cos(), y + offset, 2.45 + 0.49 * r * a.sin()]
+            };
+            for (offset, thick, r, color) in [
+                (0., 0.25, 1.54, ink),
+                (0.07, 0.044, 1.52, if i % 5 == 0 { bone } else { mint }),
+            ] {
+                f.push(Face {
+                    corners: [
+                        p(i, offset, r),
+                        p(i + 1, offset, r),
+                        p(i + 1, offset + thick, r),
+                        p(i, offset + thick, r),
+                    ],
+                    color,
+                });
+            }
+            f.push(Face {
+                corners: [
+                    p(i, 0., 1.54),
+                    p(i + 1, 0., 1.54),
+                    p(i + 1, 0., 1.78),
+                    p(i, 0., 1.78),
+                ],
+                color: steel,
+            });
+        }
+    }
+    for (x, y, side) in [
+        (3., 11., -1.),
+        (24., 11., 1.),
+        (12., 9., 1.),
+        (15., 9., -1.),
+        (7., 16., -1.),
+        (20., 16., 1.),
+        (12., 17., 1.),
+        (15., 17., -1.),
+    ] {
+        for n in 0..4 {
+            for row in 0..4 {
+                let z = 0.43 + row as f32 * 0.53;
+                let y = y + n as f32;
+                let mut plate = |l, r, b, t, d: f32, color| {
+                    let x = x + side * d;
+                    f.push(Face {
+                        corners: [
+                            [x, y + l, z + b],
+                            [x, y + r, z + b],
+                            [x, y + r, z + t],
+                            [x, y + l, z + t],
+                        ],
+                        color,
+                    });
+                };
+                plate(0.02, 0.98, 0., 0.51, 0.022, ink);
+                plate(0.06, 0.94, 0.04, 0.47, 0.028, steel);
+                plate(0.32, 0.68, 0.19, 0.29, 0.032, ink);
+                plate(0.34, 0.66, 0.26, 0.32, 0.042, brass);
+                plate(
+                    0.11,
+                    0.18,
+                    0.33,
+                    0.395,
+                    0.043,
+                    if (row + n) % 5 == 1 { rose } else { mint },
+                );
+            }
+        }
+    }
+    for (x, dir, color) in [(12.6, -1., mint), (14.4, 1., bone)] {
+        let edge = x + dir * 6.4;
+        box_faces(f, [x, 1.3, 0.012], [x + 0.08, 5.51, 0.017], color);
+        box_faces(
+            f,
+            [x.min(edge), 5.51, 0.012],
+            [x.max(edge) + 0.08, 5.59, 0.017],
+            color,
+        );
+        box_faces(f, [edge, 5.59, 0.012], [edge + 0.08, 12.5, 0.017], color);
+        for y in [5.7, 7.1, 10.1, 13.9, 15.2, 19.3, 21.4, 23.5] {
+            box_faces(
+                f,
+                [edge - 0.09, y, 2.94],
+                [edge + 0.09, y + 0.70, 3.06],
+                color,
+            );
+        }
+    }
+}
+
 fn make_faces(site: Site) -> Vec<Face> {
     let (metal, trim, lamp) = site.palette();
     let mut f = Vec::new();
@@ -700,7 +1112,9 @@ fn make_faces(site: Site) -> Vec<Face> {
             if (px + py + test_y) % 3 != 0 || wall(test_x, test_y) {
                 continue;
             }
-            if site == Site::Relay && (12..15).contains(&px) && dy != 0 {
+            if (site == Site::Relay && (12..15).contains(&px) && dy != 0)
+                || (site == Site::Vault && dy != 0)
+            {
                 continue;
             }
             let n = Vec2::new(dx as f32, dy as f32);
@@ -729,6 +1143,7 @@ fn make_faces(site: Site) -> Vec<Face> {
     box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
     match site {
         Site::Noon => {}
+        Site::Vault => vault_faces(&mut f, lamp, trim),
         Site::Relay => relay_faces(&mut f, lamp),
         Site::Ferry => {
             for y in (4..19).step_by(2) {
@@ -849,6 +1264,17 @@ fn make_loot(i: usize, p: Vec2) -> Vec<Face> {
 mod tests {
     use super::*;
     #[test]
+    fn reception_blocks_whole_guards_but_preserves_corner_peeks() {
+        let site = Site::Vault;
+        let eye = [13.5, 2.5];
+        assert!(site.hides_guard(eye, [13.5, 12.5]));
+        assert!(!site.hides_guard(eye, [9.5, 8.5]));
+        assert!(!site.hides_guard(eye, [13.5, 5.5]));
+        for station in Site::ALL {
+            assert!(station.guards().len() <= crate::guntest_weapon::MAX_GUARDS);
+        }
+    }
+    #[test]
     fn all_loot_has_a_connected_route_and_disappears() {
         for site in Site::ALL {
             let g = site.grid();
@@ -863,7 +1289,7 @@ mod tests {
                     }
                 }
             }
-            for p in site.loot().into_iter().chain(site.guards()) {
+            for p in site.loot().into_iter().chain(site.guards().iter().copied()) {
                 assert!(visited[p.y as usize * WIDTH + p.x as usize]);
             }
             for (i, p) in site.loot().into_iter().enumerate() {

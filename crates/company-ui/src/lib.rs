@@ -3,7 +3,7 @@
 mod bridge;
 pub use bridge::Deck;
 use company_game::{
-    drill::shift::{Payroll, Supply},
+    drill::shift::{Payroll, Supply, Title},
     story::{Decision, Flight},
 };
 mod assessment;
@@ -213,6 +213,7 @@ enum Button {
     Walk,
     Plan(Flight),
     Arm(Option<Supply>),
+    SignTitle(Title),
     Decide(Decision),
     Deploy(Flight),
     Github,
@@ -253,6 +254,7 @@ pub struct Terminal {
     pub campaign: bool,
     pub payroll: Payroll,
     pub flight: Flight,
+    // One-flight rental overrides the saved locker until departure.
     gun: Option<Supply>,
     arm_return: Deck,
     from_ship: bool,
@@ -364,6 +366,7 @@ impl Terminal {
                 | Button::Plan(_)
                 | Button::Page(_)
                 | Button::Arm(_)
+                | Button::SignTitle(_)
                 | Button::Decide(_)
                 | Button::Deploy(_) => self.bridge_action(button),
                 Button::Shift if !self.paused => self.arrive(),

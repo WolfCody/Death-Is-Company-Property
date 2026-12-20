@@ -2,7 +2,10 @@
 //! PT-6 bridge. The same keys paint the controls and route touch releases.
 use super::*;
 use company_game::{
-    drill::{shift::ITEMS, Drill},
+    drill::{
+        shift::{Refusal, ITEMS},
+        Drill,
+    },
     story::{Ending, CHAPTERS, JOBS, POSTS},
 };
 
@@ -15,6 +18,8 @@ pub enum Deck {
     Scan,
     Order(Flight),
     Guns,
+    Registry,
+    Contract(Title),
     Manifest,
     Sign(Ending),
     Report,
@@ -50,11 +55,15 @@ fn paragraph(c: &mut Canvas, y: usize, text: &str, color: Color) {
     }
 }
 
-fn gun_label(gun: Option<Supply>) -> (&'static str, i64) {
-    gun.map_or(("ПМ", 0), Supply::offer)
-}
-
 impl Terminal {
+    fn loadout(&self) -> Option<Supply> {
+        self.gun.or(self.payroll.armory().selected())
+    }
+    fn gun_label(&self, gun: Option<Supply>) -> (&'static str, i64) {
+        gun.map_or(("ПМ", 0), |g| {
+            (g.offer().0, self.payroll.armory().issue_cost(g))
+        })
+    }
     pub(super) fn open_bridge(&mut self) {
         self.from_ship = false;
         self.screen = Screen::Bridge(if self.payroll.book.pending() {
@@ -87,8 +96,10 @@ impl Terminal {
         let dest = match page {
             Manifest if self.from_ship => return Screen::Walk,
             Home | Manifest | Appraisal => return Screen::Dock,
-            Order(Flight::Ferry | Flight::Tanker | Flight::Relay) => Scan,
+            Order(Flight::Ferry | Flight::Tanker | Flight::Relay | Flight::Vault) => Scan,
             Guns => self.arm_return,
+            Registry => Guns,
+            Contract(_) => Registry,
             Sign(_) => Manifest,
             _ => Home,
         };
@@ -122,11 +133,25 @@ impl Terminal {
                 self.screen = Screen::Bridge(dest);
             }
             Button::Arm(gun) => {
-                if gun_label(gun).1 > self.payroll.cash {
+                if self.gun_label(gun).1 > self.payroll.cash {
                     self.notice = Some("НЕ ХВАТАЕТ СРЕДСТВ. ПМ БЕСПЛАТНО.");
+                } else if self.payroll.select_owned(gun) {
+                    self.gun = None;
+                    self.notice = Some("ВЫБРАНО НА КАЖДЫЙ РЕЙС. ВЫДАЧА 0 КР.");
                 } else {
                     self.gun = gun;
-                    self.notice = Some("ВЫБРАНО НА ОДИН РЕЙС. МОЖНО ЗАМЕНИТЬ.");
+                    self.notice = Some("ПРОКАТ НА ОДИН РЕЙС. МОЖНО ЗАМЕНИТЬ.");
+                }
+            }
+            Button::SignTitle(title) if page == Deck::Contract(title) => {
+                if self.payroll.purchase(title).is_ok() {
+                    self.gun = None;
+                    self.notice = Some(if title == Title::Permit {
+                        "ЛИЦЕНЗИЯ ДЕЙСТВУЕТ. ВЫБЕРИ МОДЕЛЬ."
+                    } else {
+                        "ЗАПИСАНО НА ДУШУ. ОРУЖИЕ ВЫБРАНО."
+                    });
+                    self.screen = Screen::Bridge(Deck::Registry);
                 }
             }
             Button::Deploy(flight) => {
@@ -218,24 +243,26 @@ impl Terminal {
                 );
             }
             Scan => {
-                for (i, flight) in [Flight::Ferry, Flight::Tanker, Flight::Relay]
-                    .into_iter()
-                    .enumerate()
-                {
+                for (i, flight) in Flight::FREE.into_iter().enumerate() {
                     let o = book.order(flight).unwrap();
-                    let kind = ["ПАРОМ", "ТАНКЕР", "УЗЕЛ"][i];
                     let label = format!(
-                        "{} {:03}  /  {}  +{}",
-                        kind,
-                        book.serial(flight),
+                        "{:02}  {:13} ОХР. {}   +{} КР",
+                        book.serial(flight).min(99),
                         o.name,
+                        o.guards,
                         o.price
                     );
                     key(
-                        rect(12, 50 + i * 46, 336, 29),
+                        rect(12, 44 + i * 36, 336, 33),
                         Page(Order(flight)),
                         &label,
-                        if i == 0 { TEAL } else { AMBER },
+                        if o.guards == 0 {
+                            TEAL
+                        } else if o.guards >= 8 {
+                            RED
+                        } else {
+                            AMBER
+                        },
                     );
                 }
                 key(back, Back, "< РУБКА", MUTED);
@@ -270,7 +297,7 @@ impl Terminal {
                 .into_iter()
                 .enumerate()
                 {
-                    let (name, price) = gun_label(item);
+                    let (name, price) = self.gun_label(item);
                     let profile = [
                         "8 / 24   ПИСТОЛЕТ",
                         "30 / 30  АВТОМАТ",
@@ -278,18 +305,23 @@ impl Terminal {
                         "12 / 12  ОДИНОЧНЫЕ",
                         "8 / 16  ВОЛНОЛОМ",
                     ][i];
+                    let cost = if item.is_some_and(|g| self.payroll.armory().owns(g)) {
+                        "ЛИЧНОЕ".to_owned()
+                    } else {
+                        format!("{price:3} КР")
+                    };
                     let label = format!(
-                        "{} {:5} {:3} КР   {}",
-                        if self.gun == item { ">" } else { " " },
+                        "{} {:5} {}  {}",
+                        if self.loadout() == item { ">" } else { " " },
                         name,
-                        price,
+                        cost,
                         profile
                     );
                     key(
                         rect(12, 42 + i * 30, 336, 28),
                         Button::Arm(item),
                         &label,
-                        if self.gun == item {
+                        if self.loadout() == item {
                             AMBER
                         } else if price > self.payroll.cash {
                             MUTED
@@ -298,7 +330,79 @@ impl Terminal {
                         },
                     );
                 }
-                key(rect(12, 202, 336, 30), Back, "ГОТОВО  >", TEAL);
+                key(rect(12, 202, 146, 30), Back, "ГОТОВО  >", TEAL);
+                key(
+                    rect(164, 202, 184, 30),
+                    Page(Registry),
+                    "ЛИЦЕНЗИЯ / КУПИТЬ",
+                    AMBER,
+                );
+            }
+            Registry => {
+                let a = self.payroll.armory();
+                if !a.licensed() {
+                    key(
+                        rect(12, 44, 336, 30),
+                        Page(Contract(Title::Permit)),
+                        &format!(
+                            "КОСМОЛИЦЕНЗИЯ   /   {} КР  >",
+                            Title::Permit.price().unwrap()
+                        ),
+                        AMBER,
+                    );
+                }
+                for (i, g) in Supply::GUNS.into_iter().enumerate() {
+                    let name = g.offer().0;
+                    let title = Title::Weapon(g);
+                    let (label, ink) = if a.owns(g) {
+                        (
+                            if self.loadout() == Some(g) {
+                                "ВЫБРАНО"
+                            } else {
+                                "ВЗЯТЬ"
+                            },
+                            TEAL,
+                        )
+                    } else if !a.licensed() {
+                        ("НУЖЕН ДОПУСК", MUTED)
+                    } else {
+                        (
+                            "ОФОРМИТЬ",
+                            if self.payroll.quote(title).is_ok() {
+                                AMBER
+                            } else {
+                                WHITE
+                            },
+                        )
+                    };
+                    let price = if a.owns(g) {
+                        "ЛИЧНОЕ".into()
+                    } else {
+                        format!("{} КР", title.price().unwrap())
+                    };
+                    key(
+                        rect(12, 78 + i * 28, 336, 26),
+                        if a.owns(g) {
+                            Button::Arm(Some(g))
+                        } else {
+                            Page(Contract(title))
+                        },
+                        &format!("{name:5}   {price:8}    {label:12}"),
+                        ink,
+                    );
+                }
+                key(rect(12, 201, 336, 31), Back, "< В ОРУЖЕЙНУЮ", TEAL);
+            }
+            Contract(title) => {
+                key(rect(12, 190, 130, 40), Back, "< ОТМЕНА", WHITE);
+                let (action, label, ink) = match self.payroll.quote(title) {
+                    Ok(_) => (Button::SignTitle(title), "ПОДПИСАТЬ", AMBER),
+                    Err(Refusal::Unlicensed) => {
+                        (Page(Contract(Title::Permit)), "К ЛИЦЕНЗИИ >", AMBER)
+                    }
+                    _ => (Back, "К РЕЕСТРУ >", MUTED),
+                };
+                key(rect(148, 190, 200, 40), action, label, ink);
             }
             Manifest if book.done() + 1 == JOBS.len() => {
                 for (i, e) in Ending::ALL.into_iter().enumerate() {
@@ -429,7 +533,7 @@ impl Terminal {
             Appraisal => self.assessment(c),
             Home => {
                 tug(c);
-                let (name, price) = gun_label(self.gun);
+                let (name, price) = self.gun_label(self.loadout());
                 c.text(16, 36, &format!("ВОЛК / {} {} КР", name, price), 1, AMBER);
                 c.text(
                     16,
@@ -482,21 +586,7 @@ impl Terminal {
                 c.text(16, 171, "АВАНС 240 КР / ПОТЕРЯ КОМПЛЕКТА 450", 1, MUTED);
             }
             Scan => {
-                c.text(16, 36, "ТРИ СИГНАЛА / СВОБОДНЫЕ РЕЙСЫ", 1, WHITE);
-                for (i, f) in [Flight::Ferry, Flight::Tanker, Flight::Relay]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let o = book.order(f).unwrap();
-                    let target = ITEMS[o.task.next(0).unwrap().0].name;
-                    c.text(
-                        18,
-                        82 + i * 46,
-                        &format!("ЦЕЛЬ {}   ОХРАНА {}   РЕЙС ЗА ЛОМОМ", target, o.guards),
-                        1,
-                        MUTED,
-                    );
-                }
+                c.text(16, 31, "СКАНЕР / СВОБОДНЫЕ РЕЙСЫ     ПРЕМИЯ", 1, WHITE);
             }
             Order(flight) => {
                 let job = book.order(flight).unwrap();
@@ -505,6 +595,7 @@ impl Terminal {
                     Flight::Ferry => "ПАРОМ",
                     Flight::Tanker => "ТАНКЕР",
                     Flight::Relay => "УЗЕЛ",
+                    Flight::Vault => "АРХИВ",
                 };
                 c.text(
                     16,
@@ -515,23 +606,16 @@ impl Terminal {
                 );
                 paragraph(c, 55, job.brief, WHITE);
                 c.fill(rect(13, 110, 334, 1), EDGE);
-                let (first, read) = job.task.next(0).unwrap();
-                let second = job
-                    .task
-                    .next(1)
-                    .map_or_else(String::new, |(i, _)| format!(" > TAKE {}", ITEMS[i].name));
-                c.text(
-                    16,
-                    119,
-                    &format!(
-                        "РАМКА: {} {}{} > DOCK",
-                        if read { "SCAN" } else { "TAKE" },
-                        ITEMS[first].name,
-                        second
-                    ),
-                    1,
-                    TEAL,
-                );
+                let mut route = String::new();
+                for step in 0..3 {
+                    if let Some((i, scan)) = job.task.next(step) {
+                        route.push_str(if scan { "SCAN " } else { "TAKE " });
+                        route.push_str(ITEMS[i].name);
+                        route.push_str(" > ");
+                    }
+                }
+                route.push_str("DOCK");
+                c.text(16, 119, &route, 1, TEAL);
                 c.text(
                     16,
                     135,
@@ -539,8 +623,25 @@ impl Terminal {
                     1,
                     WHITE,
                 );
-                c.text(16, 151, "ПУНКТИР К ЦЕЛИ / БИРЮЗОВЫЙ ШЛЮЗ", 1, MUTED);
-                let (name, price) = gun_label(self.gun);
+                if flight == Flight::Vault {
+                    if book.vault_powered() {
+                        c.text(
+                            16,
+                            151,
+                            &format!(
+                                "СОХРАНИ COIL   /   ЕЩЁ +{} КР",
+                                company_game::story::LIVE_BONUS
+                            ),
+                            1,
+                            TEAL,
+                        );
+                    } else {
+                        c.text(16, 151, "COIL ПРОДАНА / СЕТЬ ОТКЛЮЧЕНА", 1, RED);
+                    }
+                } else {
+                    c.text(16, 151, "ПУНКТИР К ЦЕЛИ / БИРЮЗОВЫЙ ШЛЮЗ", 1, MUTED);
+                }
+                let (name, price) = self.gun_label(self.loadout());
                 c.text(
                     16,
                     169,
@@ -554,15 +655,62 @@ impl Terminal {
                 );
             }
             Guns => {
-                c.text(16, 30, "СНАБЖЕНИЕ / СПИСАНИЕ ПРИ ВЫСАДКЕ", 1, AMBER);
+                c.text(16, 30, "ВЫДАЧА / ЦЕНА ПРОКАТА ЗА ОДИН РЕЙС", 1, AMBER);
                 c.text(
                     16,
                     191,
-                    self.notice
-                        .unwrap_or("ОДНО ОРУЖИЕ НА РЕЙС. ЦЕНА В КРЕДИТАХ."),
+                    self.notice.unwrap_or("ЛИЧНОЕ ВОЗВРАЩАЕТСЯ ПОСЛЕ СМЕРТИ."),
                     1,
                     TEAL,
                 );
+            }
+            Registry => {
+                c.text(16, 31, "КС-06   /   РЕЕСТР ЛИЧНОГО ОРУЖИЯ", 1, WHITE);
+                if self.payroll.armory().licensed() {
+                    c.fill(rect(12, 44, 336, 30), PANEL);
+                    c.outline(rect(12, 44, 336, 30), TEAL);
+                    c.text(22, 55, "ВОЛК   /   ДОПУСК БЕССРОЧНЫЙ", 1, TEAL);
+                    seal(c, 266, 51, TEAL);
+                }
+                c.text(
+                    16,
+                    191,
+                    self.notice.unwrap_or("ОДНА ЛИЦЕНЗИЯ НА ВСЕ ЧЕТЫРЕ МОДЕЛИ."),
+                    1,
+                    TEAL,
+                );
+            }
+            Contract(title) => {
+                let (name,terms) = match title {
+                    Title::Permit => ("КОСМОЛИЦЕНЗИЯ", "ОДИН РАЗ НА ВСЕ МОДЕЛИ. ОРУЖИЕ ПОКУПАЕТСЯ ОТДЕЛЬНО. СРОК ДЕЙСТВИЯ ПЕРЕЖИВАЕТ ТЕЛО."),
+                    Title::Weapon(gun) => (gun.offer().0, "ЛИЧНОЕ ОРУЖИЕ ВЫДАЮТ С БОЕКОМПЛЕКТОМ БЕСПЛАТНО КАЖДЫЙ РЕЙС. ПРИ ГИБЕЛИ ДОЛГ ЗА КОМПЛЕКТ ОСТАЁТСЯ."),
+                };
+                c.fill(rect(12, 35, 336, 48), PANEL);
+                c.outline(rect(12, 35, 336, 48), EDGE);
+                c.text(22, 45, "КС-06 / ДУША ВОЛКА", 1, TEAL);
+                c.text(22, 63, name, 1, WHITE);
+                seal(c, 265, 47, AMBER);
+                c.text(265, 68, "ДОК 06", 1, MUTED);
+                paragraph(c, 92, terms, WHITE);
+                let price = title.price().unwrap_or(0);
+                c.text(
+                    16,
+                    139,
+                    &format!("СПИСАНИЕ  {price} КР   /   ОДИН РАЗ"),
+                    1,
+                    AMBER,
+                );
+                let (line, color) = match self.payroll.quote(title) {
+                    Ok(left) => (
+                        format!("ОСТАНЕТСЯ {} КР / ПРОКАТ ОТМЕНИТСЯ", left.min(999999)),
+                        TEAL,
+                    ),
+                    Err(Refusal::Short(n)) => (format!("НЕ ХВАТАЕТ {n} КР. СПИСАНИЯ НЕТ."), RED),
+                    Err(Refusal::Unlicensed) => ("СНАЧАЛА ОФОРМИ КОСМОЛИЦЕНЗИЮ.".to_owned(), AMBER),
+                    Err(Refusal::Pending) => ("ЗАКРОЙ МАНИФЕСТ В ДОКЕ.".to_owned(), RED),
+                    _ => ("ЗАПИСЬ УЖЕ ЕСТЬ.".to_owned(), TEAL),
+                };
+                c.text(16, 160, &line, 1, color);
             }
             Manifest if book.done() + 1 == JOBS.len() => {
                 c.text(16, 35, "24 / ДО ПРИХОДА СМЕНЫ", 1, AMBER);
@@ -693,6 +841,18 @@ impl Terminal {
     }
 }
 
+fn seal(c: &mut Canvas, x: usize, y: usize, ink: Color) {
+    // KS-06 seal: three claw cuts beside the dock barcode.
+    for i in 0..3 {
+        for row in 0..15 {
+            c.fill(rect(x + i * 6 + (14 - row) / 2, y + row, 3, 1), RED);
+        }
+    }
+    for (i, w) in [2, 1, 2, 2, 1, 1, 2, 1, 1, 2, 2, 1].into_iter().enumerate() {
+        c.fill(rect(x + 27 + i * 3, y, w, 15), ink);
+    }
+}
+
 // Side elevation in the bridge window, with the missing port module and tow jaws.
 fn tug(c: &mut Canvas) {
     c.fill(rect(199, 29, 153, 82), [7, 12, 18, 255]);
@@ -760,7 +920,7 @@ mod tests {
     fn all_briefings_and_replies_fit_the_instrument() {
         for order in JOBS
             .into_iter()
-            .chain(Terminal::default().payroll.book.order(Flight::Relay))
+            .chain(Flight::FREE.map(|f| Terminal::default().payroll.book.order(f).unwrap()))
         {
             for signal in order.signal {
                 assert!(signal.chars().count() <= 22);
@@ -779,6 +939,10 @@ mod tests {
             Deck::Guns,
             Deck::Order(Flight::Ferry),
             Deck::Order(Flight::Relay),
+            Deck::Order(Flight::Vault),
+            Deck::Registry,
+            Deck::Contract(Title::Permit),
+            Deck::Contract(Title::Weapon(Supply::Breaker)),
             Deck::Manifest,
             Deck::Journal(0),
         ] {

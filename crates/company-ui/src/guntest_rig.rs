@@ -46,7 +46,8 @@ pub(super) fn emit(
     imported_ak: bool,
     mut vertex: impl FnMut([V3; 3], Color),
 ) {
-    if id >= FATIGUES.len()
+    if id >= wolf_engine::guntest_weapon::MAX_GUARDS
+        || (!pose.expedition && id >= FATIGUES.len())
         || !pose
             .pos
             .into_iter()
@@ -57,6 +58,8 @@ pub(super) fn emit(
     {
         return;
     }
+    let reserve = id >= FATIGUES.len();
+    let id = wolf_engine::guntest_weapon::guard_role(id);
     let [x, y] = pose.pos;
     let [fx, fy] = pose.face;
     let angle = pose.down * std::f32::consts::FRAC_PI_2;
@@ -292,7 +295,11 @@ pub(super) fn emit(
     }
     if pose.expedition {
         // Pressure seal, tinted inner visor, rim lighting and paired life-support bottles.
-        let trim = [0x85E3E1, 0xFFE397, 0xFF7651, 0xD6AAFF][id];
+        let trim = if reserve {
+            0xC3FF86
+        } else {
+            [0x85E3E1, 0xFFE397, 0xFF7651, 0xD6AAFF][id]
+        };
         part(IRON, [0.036, 0., 1.238], [0.17, 0.181, 0.032], [0., 0.]);
         part(cloth, [0.05, 0., 1.386], [0.166, 0.163, 0.137], [0., 0.]);
         part(BLACK, [0.188, 0., 1.387], [0.053, 0.152, 0.089], [0., 0.]);
@@ -514,6 +521,16 @@ mod tests {
             assert!(shooting.iter().any(|(_, c)| *c == [255, 191, 102, 255]));
         }
         assert!(collect(4, idle).is_empty());
+        let field = EnemyPose {
+            expedition: true,
+            ..idle
+        };
+        for i in 4..8 {
+            let model = collect(i, field);
+            assert!(model.len() > 750);
+            assert!(model.iter().any(|(_, c)| *c == [195, 255, 134, 255]));
+        }
+        assert!(collect(8, field).is_empty());
     }
 
     #[test]
