@@ -42,7 +42,7 @@ pub struct SceneRenderer {
     depth: Vec<f32>,
     station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
-    hull: [Option<crate::ship::Hull>; 3],
+    hull: [Option<crate::ship::Hull>; 4],
 }
 
 impl SceneRenderer {
@@ -67,6 +67,7 @@ impl SceneRenderer {
             let [a, b, c, _] = face.corners;
             let mut color = face.color;
             match face.material {
+                30..=35 if links & (1 << (face.material - 30)) != 0 => continue,
                 20..=23 if links & (1 << (face.material - 20)) != 0 => color = [44, 36, 39],
                 10..=15 if links & (1 << (face.material - 10)) == 0 => color = [41, 57, 57],
                 0 | 5 | 8 | 9 => {

@@ -50,9 +50,9 @@ pub struct ArenaGpu {
     programs: [gl::Id; 3],
     ship_program: gl::Id,
     ship_uniforms: [i32; 7],
-    ship_count: [i32; 3],
-    vao: [gl::Id; 6],
-    vbo: [gl::Id; 5],
+    ship_count: [i32; 4],
+    vao: [gl::Id; 7],
+    vbo: [gl::Id; 6],
     textures: [gl::Id; 3],
     frame: gl::Id,
     depth: gl::Id,
@@ -329,8 +329,8 @@ impl ArenaGpu {
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
-            gl::glGenVertexArrays(6, this.vao.as_mut_ptr());
-            gl::glGenBuffers(5, this.vbo.as_mut_ptr());
+            gl::glGenVertexArrays(7, this.vao.as_mut_ptr());
+            gl::glGenBuffers(6, this.vbo.as_mut_ptr());
             gl::glGenTextures(3, this.textures.as_mut_ptr());
             gl::glGenFramebuffers(1, &mut this.frame);
             gl::glGenRenderbuffers(1, &mut this.depth);
@@ -682,8 +682,8 @@ impl Drop for ArenaGpu {
         // NativeActivity owner drops this value before making EGL non-current.
         // GLES permits deletion of zero names for partially allocated objects.
         unsafe {
-            gl::glDeleteVertexArrays(6, self.vao.as_ptr());
-            gl::glDeleteBuffers(5, self.vbo.as_ptr());
+            gl::glDeleteVertexArrays(7, self.vao.as_ptr());
+            gl::glDeleteBuffers(6, self.vbo.as_ptr());
             gl::glDeleteTextures(3, self.textures.as_ptr());
             gl::glDeleteRenderbuffers(1, &self.depth);
             gl::glDeleteFramebuffers(1, &self.frame);

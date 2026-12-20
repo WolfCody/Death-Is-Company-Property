@@ -22,6 +22,10 @@ impl Terminal {
         if let Some(ticket) = self.payroll.belt.ticket {
             let line = if self.payroll.belt.ready() {
                 "ДЖЕК, АКТ У ШТУРВАЛА."
+            } else if self.payroll.market.stock.iter().any(Option::is_some) {
+                "КАССЕТЫ ЖДУТ НА БИРЖЕ."
+            } else if ticket.gross() == 0 && self.payroll.market.calls > 0 {
+                "НА БИРЖЕ ЕСТЬ ЗАПИСИ."
             } else if ticket.gross() == 0 {
                 "ВЕРНУЛСЯ ПУСТОЙ, ДЖЕК."
             } else if ticket.cargo[3] > 0 {

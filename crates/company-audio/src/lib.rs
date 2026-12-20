@@ -19,7 +19,7 @@ const STEPS: [&[u8]; 6] = [
 ];
 
 struct Bank {
-    cabin: [StaticSoundData; 5],
+    cabin: [StaticSoundData; 6],
     rifle: StaticSoundData,
     pm: [StaticSoundData; 4],
     steps: [StaticSoundData; 6],
@@ -108,14 +108,16 @@ pub enum Cabin {
     Reel,
     Latch,
     Hull,
+    Ring,
 }
 impl Cabin {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Drive,
         Self::Laser,
         Self::Reel,
         Self::Latch,
         Self::Hull,
+        Self::Ring,
     ];
 }
 
@@ -141,6 +143,12 @@ fn cabin_sound(cue: Cabin) -> StaticSoundData {
                 Cabin::Latch => {
                     0.14 * (tone(660.) + 0.7 * tone(990.)) * (-10. * t).exp()
                         + low * 0.6 * (-35. * t).exp()
+                }
+                Cabin::Ring => {
+                    // A pair of uneven bells, recorded through the little service mic.
+                    let hammer = (-26. * (t % 0.078)).exp();
+                    (0.095 * tone(842.) + 0.065 * tone(1141.) + 0.03 * tone(2074.)) * (0.4 + hammer)
+                        + 0.065 * hammer * n
                 }
                 Cabin::Hull => {
                     (0.42 * tone(145. - 175. * t) + 0.7 * low + 0.1 * n) * (-15. * t).exp()

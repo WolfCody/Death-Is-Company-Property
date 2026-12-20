@@ -112,15 +112,17 @@ struct AppUi {
     #[cfg(target_os = "android")]
     render_fps: u16,
     #[cfg(all(target_os = "android", feature = "device-smoke"))]
-    smoke_view: Option<(Screen, Viewport)>,
+    smoke_view: Option<(Screen, Viewport, company_ui::ship::Scene)>,
 }
 
 impl AppUi {
     #[cfg(all(target_os = "android", feature = "device-smoke"))]
     fn log_view(&mut self, v: Viewport) {
         let screen = self.terminal.screen();
-        if self.smoke_view != Some((screen, v)) {
-            self.smoke_view = Some((screen, v));
+        let scene = self.ship.scene();
+        if self.smoke_view != Some((screen, v, scene)) {
+            self.smoke_view = Some((screen, v, scene));
+            log::warn!("COMPANY_SMOKE ship {scene:?}");
             log::warn!(
                 "COMPANY_SMOKE viewport {:.4} {:.4} {:.6} {:?}",
                 v.left,
@@ -142,7 +144,12 @@ impl AppUi {
     fn walking(&self) -> bool {
         matches!(
             self.terminal.screen(),
-            Screen::Walk | Screen::Dock | Screen::Helm | Screen::Orbit | Screen::Recall
+            Screen::Walk
+                | Screen::Dock
+                | Screen::Exchange
+                | Screen::Helm
+                | Screen::Orbit
+                | Screen::Recall
         )
     }
     fn active_scene(&self) -> bool {
@@ -1069,6 +1076,7 @@ pub fn run(app: AndroidApp) {
                                 Signal::Winch => Cabin::Reel,
                                 Signal::Cargo => Cabin::Latch,
                                 Signal::Impact => Cabin::Hull,
+                                Signal::Ring => Cabin::Ring,
                             });
                         }
                         mixer.emit(events.shot, events.reload, events.footsteps, pistol);
@@ -1416,6 +1424,57 @@ mod tests {
         assert_eq!(ui.terminal.screen(), Screen::Walk);
     }
 
+    #[test]
+    fn boarding_crawler_uses_real_touch_pause_rail_and_clinic() {
+        let mut ui = board();
+        tap(&mut ui, 378., 93.);
+        tap(&mut ui, 319., 90.);
+        tap(&mut ui, 154., 54.);
+        for _ in 0..980 {
+            ui.step();
+        }
+        tap(&mut ui, 154., 54.);
+        assert_eq!(ui.ship.scene(), company_ui::ship::Scene::Freezer);
+        ui.frame(true);
+        assert!(ui.pixels.iter().all(|pixel| pixel[3] == 255));
+        ui.back();
+        for _ in 0..14000 {
+            ui.step();
+        }
+        ui.back();
+        for n in [98, 89, 135, 133] {
+            walk_deck(&mut ui, 0., 1., n);
+            if n == 135 {
+                tap(&mut ui, 410., 60.);
+            }
+            tap(&mut ui, 410., 182.);
+        }
+        tap(&mut ui, 410., 23.);
+        tap(&mut ui, 410., 98.);
+        for _ in 0..750 {
+            ui.step();
+        }
+        tap(&mut ui, 410., 182.);
+        assert_eq!(ui.ship.scene(), company_ui::ship::Scene::Belt);
+        assert_eq!(ui.terminal.payroll.market.calls, 0);
+        tap(&mut ui, 410., 98.);
+        for _ in 0..1050 {
+            ui.step();
+        }
+        tap(&mut ui, 410., 182.);
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.market.calls, 1);
+        tap(&mut ui, 410., 74.);
+        assert_eq!(ui.terminal.screen(), Screen::Exchange);
+        tap(&mut ui, 235., 194.);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 235., 194.);
+        assert_eq!(ui.terminal.payroll.cash, 335);
+        tap(&mut ui, 410., 20.);
+        ui.frame(true);
+        ui.back();
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+    }
     fn walk_deck(ui: &mut AppUi, x: f32, y: f32, ticks: usize) {
         edge(ui, 1, [60. + 40. * x, 158. - 40. * y], true);
         for _ in 0..ticks {

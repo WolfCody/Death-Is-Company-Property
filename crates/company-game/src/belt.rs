@@ -260,6 +260,7 @@ pub enum Lock {
 }
 
 pub struct Sortie {
+    pub recovery: crate::night::Recovery,
     pub(crate) run: u64,
     pub vessel: Vessel,
     pub position: Point,
@@ -283,6 +284,7 @@ impl Sortie {
     pub(crate) fn launch(vessel: Vessel, run: u64, left: [u8; 4]) -> Self {
         Self {
             run,
+            recovery: Default::default(),
             vessel,
             position: [0., -3.6, 0.],
             velocity: [0.; 3],
@@ -309,7 +311,7 @@ impl Sortie {
         self.left
     }
     pub fn tonnes(&self) -> u8 {
-        tonnes(self.cargo)
+        tonnes(self.cargo) + u8::from(self.recovery.sample.is_some())
     }
     pub fn speed(&self) -> f32 {
         length(self.velocity)
@@ -335,6 +337,10 @@ impl Sortie {
         self.auto = false;
     }
     pub fn turn(&mut self, dx: f32, dy: f32) {
+        if let Some(d) = &mut self.recovery.drone {
+            d.turn(dx, dy);
+            return;
+        }
         self.yaw = (self.yaw + dx).rem_euclid(TAU);
         self.pitch = (self.pitch - dy).clamp(-1.56, 1.56);
         self.auto = false;
@@ -375,11 +381,17 @@ impl Sortie {
         self.brake = !self.auto;
     }
     pub fn tick(&mut self, [right, forward]: [f32; 2], fire: bool) {
+        let probing = self.recovery.drone.is_some();
+        self.recovery.tick([right, forward]);
+        if probing {
+            return;
+        }
         const DT: f32 = 1. / 120.;
         self.time += DT;
         self.bump = (self.bump - DT).max(0.);
         self.flash = (self.flash - DT).max(0.);
-        let acc = self.vessel.thrust() / (1. + 0.038 * f32::from(self.tonnes()));
+        let acc = self.vessel.thrust() * self.recovery.bus.thrust()
+            / (1. + 0.038 * f32::from(self.tonnes()));
         let max = self.vessel.speed();
         if right.abs() + forward.abs() > 0.02 {
             self.auto = false;
@@ -540,7 +552,7 @@ mod tests {
             .take(4)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON6", "NOON5", 1);
+            .replacen("NOON7", "NOON5", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         assert!(Payroll::decode(&p.encode().replace("5 6 3 3", "9 6 3 3")).is_none());
     }

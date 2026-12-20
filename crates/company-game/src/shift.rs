@@ -1,6 +1,7 @@
 //! Contract 001. All distances refer to the live physics body.
 use super::{Drill, SPAWN};
 use crate::belt::{Belt, Case, Lock, Sortie, Ticket, Vessel, BUYOUT, RESERVES};
+use crate::night::{Deal, Line, Market, Recovery};
 use crate::story::{Decision, Ending, Flight, Logbook, Order};
 use wolf_engine::{noon::Site, Vec2};
 pub const MEAL_PRICE: i64 = 120;
@@ -101,6 +102,7 @@ pub struct Payroll {
     pub book: Logbook,
     pub last: Option<Appraisal>,
     pub belt: Belt,
+    pub market: Market,
     pub returns: u64,
     pub meal: bool,
 }
@@ -140,6 +142,7 @@ impl Default for Payroll {
             book: Logbook::default(),
             last: None,
             belt: Belt::default(),
+            market: Market::default(),
             returns: 0,
             meal: false,
         }
@@ -147,13 +150,16 @@ impl Default for Payroll {
 }
 impl Payroll {
     pub fn buy_meal(&mut self, reserved: Option<Supply>) -> bool {
+        let voucher = self.market.vouchers > 0;
+        let price = if voucher { 0 } else { MEAL_PRICE };
         if self.meal
             || self.book.pending()
-            || self.cash < MEAL_PRICE + reserved.map_or(0, |gun| gun.offer().1)
+            || self.cash < price + reserved.map_or(0, |gun| gun.offer().1)
         {
             return false;
         }
-        self.cash -= MEAL_PRICE;
+        self.cash -= price;
+        self.market.vouchers -= u16::from(voucher);
         self.meal = true;
         true
     }
@@ -203,11 +209,19 @@ impl Payroll {
     }
 
     pub fn undock(&self, vessel: Vessel) -> Option<Sortie> {
-        (!self.book.pending() && self.closed < u64::MAX - 1)
-            .then(|| Sortie::launch(vessel, self.closed + 1, self.belt.left))
+        (!self.book.pending() && self.closed < u64::MAX - 1).then(|| {
+            let mut sortie = Sortie::launch(vessel, self.closed + 1, self.belt.left);
+            sortie.recovery = Recovery::new(&self.market);
+            sortie
+        })
     }
     pub fn moor(&mut self, s: &Sortie) -> Option<Ticket> {
-        if s.run != self.closed + 1 || self.book.pending() || s.lock() != Lock::Berth {
+        if s.run != self.closed + 1
+            || self.book.pending()
+            || s.recovery.drone.is_some()
+            || (s.recovery.sample.is_some() && self.market.stock.iter().all(Option::is_some))
+            || s.lock() != Lock::Berth
+        {
             return None;
         }
         let mut ticket = Ticket {
@@ -224,6 +238,7 @@ impl Payroll {
             return None;
         }
         self.closed = s.run;
+        self.market.receive(&s.recovery);
         self.last = None;
         self.belt.left = s.left();
         for (i, n) in ticket.cargo.iter().enumerate() {
@@ -239,6 +254,32 @@ impl Payroll {
         self.belt.ticket = Some(ticket);
         Some(ticket)
     }
+    /// A slot is consumed exactly once. Use the same debt priority as the scales.
+    pub fn trade(&mut self, slot: usize, deal: Deal) -> Option<(i64, i64)> {
+        let gross = self.market.payout(slot, deal)?;
+        self.market.stock[slot] = None;
+        match deal {
+            Deal::Clinic => {
+                self.market.helped = self.market.helped.saturating_add(1);
+                if self.market.helped.is_multiple_of(2) {
+                    self.market.vouchers += 1;
+                }
+            }
+            Deal::Strip => self.market.cells = (self.market.cells + 1).min(3),
+            Deal::Exchange => (),
+        }
+        Some((gross, self.credit(gross)))
+    }
+    pub fn connect(&mut self, line: Line) -> bool {
+        if !self.market.can_sign(line) {
+            return false;
+        }
+        self.market.line = line;
+        if line == Line::Sold {
+            self.credit(crate::night::BUYOUT);
+        }
+        true
+    }
     pub fn file_case(&mut self, ruling: Case) -> bool {
         if !self.belt.ready() || ruling == Case::Open {
             return false;
@@ -252,7 +293,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON6\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n",
+            "NOON7\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -264,7 +305,8 @@ impl Payroll {
             u8::from(self.meal),
             self.book.encode(),
             self.last.map_or_else(|| "0".into(), Appraisal::encode),
-            self.belt.encode()
+            self.belt.encode(),
+            self.market.encode()
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
@@ -275,14 +317,14 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            "NOON2" | "NOON3" | "NOON4" | "NOON5" | "NOON6" => (
+            "NOON2" | "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7" => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
             ),
             _ => return None,
         };
-        let (returns, meal) = if matches!(version, "NOON4" | "NOON5" | "NOON6") {
+        let (returns, meal) = if matches!(version, "NOON4" | "NOON5" | "NOON6" | "NOON7") {
             (
                 f.next()?.parse::<u64>().ok()?,
                 match f.next()? {
@@ -294,13 +336,13 @@ impl Payroll {
         } else {
             (0, false)
         };
-        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5" | "NOON6");
+        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5" | "NOON6" | "NOON7");
         let book = if has_book {
             Logbook::decode(&mut f)?
         } else {
             Logbook::default()
         };
-        let last = if matches!(version, "NOON5" | "NOON6") {
+        let last = if matches!(version, "NOON5" | "NOON6" | "NOON7") {
             match f.next()? {
                 "0" => None,
                 "1" if closed > 0 => Some(Appraisal::decode(&mut f)?),
@@ -309,10 +351,15 @@ impl Payroll {
         } else {
             None
         };
-        let belt = if version == "NOON6" {
+        let belt = if matches!(version, "NOON6" | "NOON7") {
             Belt::decode(&mut f)?
         } else {
             Belt::default()
+        };
+        let market = if version == "NOON7" {
+            Market::decode(&mut f)?
+        } else {
+            Market::default()
         };
         (cash >= 0
             && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
@@ -327,6 +374,7 @@ impl Payroll {
         .then_some(Self {
             last,
             belt,
+            market,
             returns,
             meal,
             cash: if has_book {
@@ -391,6 +439,7 @@ impl Payroll {
             return None;
         }
         self.closed = m.run;
+        self.market.advance();
         if m.assignment.is_some() {
             self.meal = false;
         }

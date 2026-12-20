@@ -3,7 +3,7 @@ use super::*;
 const DESK: Rect = rect(359, 92, 111, 32);
 const SERVICE: Rect = rect(359, 128, 111, 32);
 impl Ship {
-    pub(super) fn dock_keys(&self, t: &Terminal) -> [Option<Key>; 4] {
+    pub(super) fn dock_keys(&self, t: &Terminal) -> [Option<Key>; 5] {
         use Action::*;
         use Port::*;
         let book = &t.payroll.book;
@@ -21,6 +21,7 @@ impl Ship {
             )),
             None,
             None,
+            Some(Key(rect(359, 60, 111, 30), Exchange, "БИРЖА >")),
         ];
         let pos = self.walk.position;
         let reception = pos.y.abs() < 1.4 && pos.x.abs() < 1.24;
