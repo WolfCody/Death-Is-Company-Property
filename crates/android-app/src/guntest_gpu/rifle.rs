@@ -18,9 +18,11 @@ pub(super) struct Rifle {
     pm: bool,
 }
 impl Rifle {
-    pub fn new(pm: bool) -> Result<Self, String> {
+    pub fn new(pm: bool, breaker: bool) -> Result<Self, String> {
         let mesh = (if pm {
             wf516::pm::mesh()
+        } else if breaker {
+            wf516::breaker_mesh()
         } else {
             wf516::field_mesh()
         })

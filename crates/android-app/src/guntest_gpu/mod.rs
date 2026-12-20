@@ -29,6 +29,7 @@ pub struct ArenaFrame<'a> {
     pub viewport: [i32; 4],
     pub station: Option<(wolf_engine::noon::Site, u8)>,
     pub pistol: bool,
+    pub breaker: bool,
     pub internal: [i32; 2],
     pub camera: Camera,
     pub lighting: ArenaLighting,
@@ -46,6 +47,7 @@ pub struct ArenaFrame<'a> {
 pub struct ArenaGpu {
     rifle: rifle::Rifle,
     pistol: rifle::Rifle,
+    breaker: rifle::Rifle,
     station: Option<wolf_engine::noon::Site>,
     programs: [gl::Id; 3],
     ship_program: gl::Id,
@@ -132,7 +134,7 @@ fn dynamic_vertices(
             push(out, p, [r, g, b, a]);
         });
     }
-    for trace in traces.iter().take(4) {
+    for trace in traces {
         trace.visual_triangles(|p, c| {
             let [r, g, b, _] = c.map(|v| v as f32 / 255.);
             push(out, p, [r, g, b, 0.641]);
@@ -303,8 +305,9 @@ fn config_texture(id: gl::Id) {
 impl ArenaGpu {
     pub fn new() -> Result<Self, String> {
         let mut this = Self::default();
-        this.rifle = rifle::Rifle::new(false)?;
-        this.pistol = rifle::Rifle::new(true)?;
+        this.rifle = rifle::Rifle::new(false, false)?;
+        this.pistol = rifle::Rifle::new(true, false)?;
+        this.breaker = rifle::Rifle::new(false, true)?;
         this.programs[0] = program(WORLD_VERT, WORLD_FRAG)?;
         this.programs[1] = program(SCREEN_VERT, POST_FRAG)?;
         this.programs[2] = program(SCREEN_VERT, RGBA_FRAG)?;
@@ -481,6 +484,7 @@ impl ArenaGpu {
             viewport,
             station,
             pistol,
+            breaker,
             internal: [w, h],
             camera,
             lighting,
@@ -565,7 +569,9 @@ impl ArenaGpu {
                 gl::glDepthMask(1);
             }
         }
-        if pistol {
+        if breaker {
+            self.breaker.draw(foreground, view, scale);
+        } else if pistol {
             self.pistol.draw(foreground, view, scale);
         } else {
             self.rifle.draw(foreground, view, scale);

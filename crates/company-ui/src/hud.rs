@@ -112,7 +112,7 @@ fn hit(rect: Rect, [x, y]: [f32; 2]) -> bool {
         && y < (rect.y + rect.h) as f32
 }
 fn supply_slot(item: Supply) -> Rect {
-    super::rect(130 + item as usize * 64, 150, 61, 25)
+    super::rect(130 + item as usize * 53, 150, 51, 25)
 }
 impl Controls {
     pub fn take_order(&mut self) -> Option<Supply> {
@@ -943,6 +943,13 @@ pub fn inspection_overlay(pixels: &mut [Color], loaded: bool) {
     );
 }
 
+/// Never capture a tap in an invisible purchase slot under the sight.
+pub fn supply_balance(drill: &company_game::drill::Drill) -> Option<i64> {
+    drill
+        .dock_balance()
+        .filter(|_| drill.sight() < 0.08 && drill.reload_progress() == 0.)
+}
+
 /// Portable scanner, shared by the software and GLES presentations.
 pub fn station_overlay(
     pixels: &mut [Color],
@@ -954,6 +961,20 @@ pub fn station_overlay(
         SPAWN,
     };
     use wolf_engine::guntest_map::WIDTH as W;
+    // Only a confirmed world impact can light the diagonal hit ticks.
+    if pixels.len() >= WIDTH * HEIGHT
+        && !controls.med_open
+        && drill.traces().any(|t| t.struck_target && t.age < 0.105)
+    {
+        let mut p = Paint(pixels);
+        for i in 6..10 {
+            for x in [240 - i, 240 + i] {
+                for y in [108 - i, 108 + i] {
+                    p.fill(super::rect(x, y, 2, 1), AMBER);
+                }
+            }
+        }
+    }
     let (Some((pos, missing)), Some(site)) = (drill.station(), drill.site()) else {
         return;
     };
@@ -1002,7 +1023,7 @@ pub fn station_overlay(
             None => ("----", format!("BAG {} / FIND AMBER", drill.cargo()), MUTED),
         }
     };
-    if let Some(balance) = drill.dock_balance().filter(|_| !controls.treating) {
+    if let Some(balance) = supply_balance(drill).filter(|_| !controls.treating) {
         p.fill(super::rect(130, 138, 317, 11), panel);
         p.text(
             133,
@@ -1025,9 +1046,7 @@ pub fn station_overlay(
             p.fill(super::rect(r.x, r.y, r.w, 1), color);
             p.text(r.x + 6, r.y + 4, name, WHITE);
             let cost = if done {
-                if matches!(item, Supply::Rifle | Supply::Carbine | Supply::Marksman)
-                    && drill.weapon_name() != name
-                {
+                if Supply::GUNS.contains(&item) && drill.weapon_name() != name {
                     "LOCKED"
                 } else {
                     "ISSUED"

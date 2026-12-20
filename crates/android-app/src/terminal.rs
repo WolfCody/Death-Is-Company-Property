@@ -103,6 +103,7 @@ struct AppUi {
     scene: SceneRenderer,
     foreground: Foreground,
     pistol: Foreground,
+    breaker: Foreground,
     inspect: Option<Inspector>,
     dzek: Option<Result<DzekPreview, PreviewError>>,
     traces: Vec<Trace>,
@@ -278,7 +279,7 @@ impl AppUi {
                         && self
                             .drill
                             .as_ref()
-                            .is_some_and(|d| d.dock_balance().is_some())
+                            .is_some_and(|d| hud::supply_balance(d).is_some())
                     {
                         self.controls.dock_down(id, point);
                     } else if landscape {
@@ -291,7 +292,9 @@ impl AppUi {
                 }
                 if let Some(item) = self.controls.take_order() {
                     if let Some(d) = &mut self.drill {
-                        d.buy(item);
+                        if hud::supply_balance(d).is_some() {
+                            d.buy(item);
+                        }
                     }
                 }
                 if self.controls.take_exit() {
@@ -498,7 +501,9 @@ impl AppUi {
             .traces(&mut self.pixels, width, height, camera, &self.traces);
         self.scene
             .smoke(&mut self.pixels, width, height, camera, drill.smoke());
-        let model = if drill.pistol() {
+        let model = if drill.shotgun() {
+            &mut self.breaker
+        } else if drill.pistol() {
             &mut self.pistol
         } else {
             &mut self.foreground
@@ -618,9 +623,10 @@ impl AppUi {
             scene: SceneRenderer::default(),
             foreground: Foreground::gun_test(),
             pistol: Foreground::makarov(),
+            breaker: Foreground::breaker(),
             inspect: None,
             dzek: None,
-            traces: Vec::with_capacity(4),
+            traces: Vec::with_capacity(16),
             #[cfg(target_os = "android")]
             columns: Vec::new(),
             #[cfg(target_os = "android")]
@@ -725,6 +731,7 @@ impl GpuWindow {
                 viewport,
                 station: d.site().zip(d.station().map(|(_, missing)| missing)),
                 pistol: d.pistol(),
+                breaker: d.shotgun(),
                 internal: [1280, 576],
                 camera,
                 lighting: ArenaLighting {
@@ -1032,6 +1039,7 @@ pub fn run(app: AndroidApp) {
             while accumulated >= TICK {
                 #[cfg(feature = "device-smoke")]
                 let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
+                let breaker = ui.drill.as_ref().is_some_and(Drill::shotgun);
                 let pistol = ui.drill.as_ref().is_some_and(Drill::pistol);
                 let events = ui.step_batch((accumulated.as_nanos() / TICK.as_nanos()) as u32);
                 #[cfg(feature = "device-smoke")]
@@ -1079,7 +1087,16 @@ pub fn run(app: AndroidApp) {
                                 Signal::Ring => Cabin::Ring,
                             });
                         }
-                        mixer.emit(events.shot, events.reload, events.footsteps, pistol);
+                        if events.alarm {
+                            mixer.cabin(company_audio::Cabin::Ring);
+                        }
+                        mixer.emit(
+                            events.shot,
+                            events.reload,
+                            events.footsteps,
+                            pistol,
+                            breaker,
+                        );
                         if let Some(shot) = events.hostile {
                             mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
                         }
@@ -1290,7 +1307,8 @@ mod tests {
         for (y, weapon, mag, cost) in [
             (90., "WF516", 30, 160),
             (128., "C24", 24, 110),
-            (160., "L12", 12, 210),
+            (151., "L12", 12, 210),
+            (175., "VK8", 8, 185),
         ] {
             let mut ui = AppUi::new();
             dispatch(&mut ui);
@@ -1303,7 +1321,7 @@ mod tests {
             tap(&mut ui, 280., 210.);
             let d = ui.drill.as_ref().unwrap();
             assert_eq!(d.weapon_name(), weapon);
-            assert_eq!(d.ammo(), (mag, mag));
+            assert_eq!(d.ammo(), (mag, if weapon == "VK8" { 16 } else { mag }));
             assert_eq!(d.dock_balance(), Some(240 - cost));
             assert_eq!(ui.terminal.payroll.cash, 240);
             tap(&mut ui, 384., 199.);
@@ -1313,6 +1331,37 @@ mod tests {
             assert_eq!(ui.terminal.payroll.cash, 240 - cost);
         }
     }
+    #[test]
+    fn relay_touch_route_hides_supply_controls_while_aiming() {
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        for (x, y) in [(170., 155.), (120., 155.), (280., 210.)] {
+            tap(&mut ui, x, y);
+        }
+        let d = ui.drill.as_ref().unwrap();
+        assert_eq!(d.site().unwrap().name(), "RELAY");
+        assert_eq!(d.hostile_count(), 4);
+        tap(&mut ui, 380., 116.);
+        for _ in 0..30 {
+            ui.step();
+        }
+        assert!(hud::supply_balance(ui.drill.as_ref().unwrap()).is_none());
+        tap(&mut ui, 416., 161.);
+        assert!(ui.drill.as_ref().unwrap().pistol());
+        tap(&mut ui, 380., 116.);
+        for _ in 0..30 {
+            ui.step();
+        }
+        tap(&mut ui, 416., 161.);
+        let d = ui.drill.as_ref().unwrap();
+        assert!(d.shotgun());
+        assert_eq!(d.dock_balance(), Some(55));
+        tap(&mut ui, 436., 31.);
+        assert!(ui.step().shot);
+        assert_eq!(ui.drill.as_ref().unwrap().traces().count(), 8);
+        ui.frame(true);
+    }
+
     // Drive the real stick with the wrist map. No position writes or skipped collision.
     fn follow_guide(ui: &mut AppUi) {
         let d = ui.drill.as_ref().unwrap();

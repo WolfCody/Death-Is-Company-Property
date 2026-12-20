@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared 3D simulation. Only a shift launched from payroll has a manifest.
+#[path = "ballistics.rs"]
+mod ballistics;
 #[path = "shift.rs"]
 pub mod shift;
 pub use crate::drill_squad::Agent as EnemyFrame;
@@ -56,6 +58,7 @@ pub struct HostileReport {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DrillAudio {
     pub shot: bool,
+    pub alarm: bool,
     /// Release = 1, insert = 2, bolt = 4.
     pub reload: u8,
     pub footsteps: u8,
@@ -63,7 +66,11 @@ pub struct DrillAudio {
 }
 impl DrillAudio {
     pub fn is_empty(self) -> bool {
-        !self.shot && self.reload == 0 && self.footsteps == 0 && self.hostile.is_none()
+        !self.alarm
+            && !self.shot
+            && self.reload == 0
+            && self.footsteps == 0
+            && self.hostile.is_none()
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,8 +119,10 @@ pub struct Drill {
     weapon_frame: WeaponFrame,
     visual_bolt_left: f32,
     audio: DrillAudio,
+    alarm: Option<Vec2>,
     gait_distance: f32,
-    traces: [Option<DrillTrace>; 4],
+    rounds: [Option<ballistics::Round>; ballistics::CAPACITY],
+    traces: [Option<DrillTrace>; 12],
     mass: Body,
     held_weapon: DzekMotion,
     next_trace: usize,
@@ -153,8 +162,10 @@ impl Default for Drill {
             weapon_frame: WeaponFrame::default(),
             visual_bolt_left: 0.0,
             audio: DrillAudio::default(),
+            alarm: None,
             gait_distance: 0.0,
-            traces: [None; 4],
+            rounds: [None; ballistics::CAPACITY],
+            traces: [None; 12],
             mass: Body::default(),
             held_weapon: {
                 let mut m = DzekMotion::default();
@@ -298,28 +309,26 @@ impl Drill {
             self.visual_bolt_left = 0.050;
             self.audio.shot = true;
             self.impact = 1.;
-            self.recoil[0] = (self.recoil[0] + shot.camera_yaw_kick).clamp(-0.12, 0.12);
-            self.recoil[1] = (self.recoil[1] + shot.camera_pitch_kick).clamp(-0.22, 0.42);
+            // Support at the shoulder damps the rise. Short bursts stay
+            // predictable while a long burst walks further up the target.
+            let lift = match self.weapon_name() {
+                "PM" => 1.25,
+                "C24" => 2.35,
+                "L12" => 1.90,
+                "H45" => 3.35,
+                "VK8" => 2.70,
+                _ => 3.0,
+            } * (1. - 0.52 * self.sight)
+                * (1. + 0.12 * self.movement);
+            self.recoil[0] =
+                (self.recoil[0] + shot.camera_yaw_kick * lift.sqrt()).clamp(-0.12, 0.12);
+            self.recoil[1] = (self.recoil[1] + shot.camera_pitch_kick * lift).clamp(-0.22, 0.42);
             self.sway = (self.sway + shot.camera_yaw_kick * 1.8).clamp(-0.085, 0.085);
         }
         let (yaw, pitch) = self.angles();
         self.held_weapon.advance_field(yaw, pitch, dt);
         let sound = if let Some(view) = firing_view {
-            // Resolve the hit on the pre-kick ray. The trail originates at
-            // the visible post-kick socket in this frame.
             self.fire(view);
-            if self.site().is_some() {
-                if let Some(t) =
-                    self.traces[(self.next_trace + self.traces.len() - 1) % self.traces.len()]
-                {
-                    self.puff(t.from, false);
-                    if t.impact && !t.struck_target {
-                        let center =
-                            std::array::from_fn(|i| t.to[i] + (t.from[i] - t.to[i]) * 0.004);
-                        self.puff(center, true);
-                    }
-                }
-            }
             Some(NoiseStimulus {
                 position: self.player.position,
                 intensity: self.weapon.report_loudness(),
@@ -333,6 +342,15 @@ impl Drill {
         } else {
             None
         };
+        let sound = if let Some(position) = self.alarm.take() {
+            self.audio.alarm = true;
+            Some(NoiseStimulus {
+                position,
+                intensity: 1.35,
+            })
+        } else {
+            sound
+        };
         let view = self.view();
         self.squad.aim_offset = Vec2::new(view.x, view.y) - self.player.position;
         let reports = self.squad.reports;
@@ -341,6 +359,7 @@ impl Drill {
             .patient
             .treating()
             .then(|| self.total_care_stock());
+        self.advance_rounds(dt);
         self.squad
             .tick(dt, self.player.position, speed, sprint, sound);
         // At the donor's injury interruption no kit is consumed. A manual
@@ -355,17 +374,9 @@ impl Drill {
             }
         }
         if reports != self.squad.reports {
-            if self.site().is_some() {
-                let shots = self.squad.team;
-                for a in shots.iter().filter(|a| (a.flash - 0.084).abs() < 0.00001) {
-                    let eye = a.eye();
-                    let end = eye + a.face * 0.8;
-                    let p = if self.arena.line_clear(eye, end) {
-                        end
-                    } else {
-                        eye
-                    };
-                    self.puff([p.x, p.y, 1.17], false);
+            for (id, shot) in self.squad.shots.into_iter().enumerate() {
+                if let Some(shot) = shot {
+                    self.guard_fire(id, shot);
                 }
             }
             let offset = self.squad.fire_origin - self.player.position;
@@ -536,7 +547,11 @@ impl Drill {
         self.smoke.iter().flatten().copied()
     }
     pub fn traces(&self) -> impl Iterator<Item = DrillTrace> + '_ {
-        self.traces.iter().flatten().copied()
+        self.rounds
+            .iter()
+            .flatten()
+            .map(|r| r.trace)
+            .chain(self.traces.iter().flatten().copied())
     }
 
     pub fn take_audio(&mut self) -> DrillAudio {
@@ -565,86 +580,6 @@ impl Drill {
             reach = next;
         }
         (p + right * reach, reach)
-    }
-
-    fn fire(&mut self, view: DrillView) {
-        let eye = Vec2::new(view.x, view.y);
-        let (_, forward) = basis(view.yaw);
-        let wall = raycast::cast(&self.arena, eye, forward, 40.0);
-        let limit = wall.as_ref().map_or(40.0, |hit| hit.distance);
-        let pitch = view.pitch.tan();
-        let mut nearest = None;
-        let mut best = limit;
-        for (i, target) in self.enemy_frames().enumerate() {
-            if target.health == 0 {
-                continue;
-            }
-            let rel = target.eye() - eye;
-            let d = dot(rel, forward);
-            let perpendicular = rel - forward * d;
-            let radius_sq = TARGET_RADIUS.powi(2) - dot(perpendicular, perpendicular);
-            if d <= 0.0 || radius_sq < 0.0 {
-                continue;
-            }
-            let chord = radius_sq.sqrt();
-            let mut entry = (d - chord).max(0.01);
-            let mut exit = (d + chord).min(best);
-            if pitch.abs() > 1.0e-6 {
-                let a = (0.02 - view.z) / pitch;
-                let b = (TARGET_HEIGHT - view.z) / pitch;
-                entry = entry.max(a.min(b));
-                exit = exit.min(a.max(b));
-            }
-            if entry < exit && (0.02..=TARGET_HEIGHT).contains(&(view.z + pitch * entry)) {
-                best = entry;
-                nearest = Some(i);
-            }
-        }
-        // View-only packet. The existing hit result stays unchanged; floor
-        // and ceiling simply prevent a cosmetic trail continuing out of view.
-        let ceiling_or_floor = if pitch > 0.0001 {
-            (CEILING - view.z) / pitch
-        } else if pitch < -0.0001 {
-            -view.z / pitch
-        } else {
-            f32::INFINITY
-        };
-        let d = best.min(ceiling_or_floor).max(0.0);
-        let end = eye + forward * d;
-        // Use the same transform as the rendered model. If the muzzle
-        // would protrude through cover, pull the cosmetic trail inside it.
-        let socket = if self.pistol() {
-            wolf_engine::wf516::pm::MUZZLE
-        } else {
-            wolf_engine::wf516::field_mesh()
-                .map(|m| m.muzzle_socket)
-                .unwrap_or([2.5856, 0., 0.])
-        };
-        let camera = self.view();
-        let (right, forward) = basis(camera.yaw);
-        let eye = Vec2::new(camera.x, camera.y);
-        let local =
-            Wf516Rig::with_sight(self.weapon_motion(), camera.roll, self.sight).point(socket);
-        let (sp, cp) = camera.pitch.sin_cos();
-        let (sr, cr) = camera.roll.sin_cos();
-        let side = local[0] * cr + local[1] * sr;
-        let up = -local[0] * sr + local[1] * cr;
-        let along = local[2] * cp - up * sp;
-        let vertical = local[2] * sp + up * cp;
-        let clip = (d * 0.82 / along.max(0.01)).clamp(0., 1.);
-        let start = eye + (forward * along + right * side) * clip;
-        self.traces[self.next_trace] = Some(DrillTrace {
-            from: [start.x, start.y, camera.z + vertical * clip],
-            to: [end.x, end.y, (view.z + pitch * d).clamp(0.0, CEILING)],
-            age: 0.0,
-            impact: nearest.is_some() || wall.is_some() || ceiling_or_floor <= 40.0,
-            struck_target: nearest.is_some() && best <= ceiling_or_floor,
-        });
-        self.next_trace = (self.next_trace + 1) % self.traces.len();
-        if let Some(i) = nearest.filter(|_| best <= ceiling_or_floor) {
-            let damage = self.shot_damage();
-            self.squad.hit(i, damage, view.z + pitch * best);
-        }
     }
 }
 
@@ -817,13 +752,16 @@ mod tests {
         drill.squad.team[0].pos = Vec2::new(13.5, 6.0);
         drill.pitch = 0.9;
         drill.fire(drill.view());
+        drill.advance_rounds(0.05);
         assert_eq!(drill.squad.team[0].health, 65);
         drill.pitch = 0.0;
         drill.fire(drill.view());
+        drill.advance_rounds(0.05);
         assert!(drill.squad.team[0].health < 65);
         let health = drill.squad.team[0].health;
         drill.squad.team[0].pos = Vec2::new(13.5, 12.0);
         drill.fire(drill.view());
+        drill.advance_rounds(0.05);
         assert_eq!(drill.squad.team[0].health, health);
         drill.step(
             DrillInput {
@@ -939,6 +877,8 @@ mod tests {
             },
             1. / 60.,
         );
+        assert!(!drill.traces().next().unwrap().impact);
+        drill.step(DrillInput::default(), 1. / 60.);
         let trace = drill.traces().next().unwrap();
         assert!(trace.impact && !trace.struck_target);
         assert!((trace.to[1] - 9.0).abs() < 0.02);
@@ -1106,7 +1046,7 @@ mod tests {
     }
 
     #[test]
-    fn shot_hits_original_ray_but_tracer_begins_at_rendered_socket() {
+    fn flight_starts_at_rendered_socket_and_converges_on_pre_kick_aim() {
         for ads in [false, true] {
             let mut drill = Drill::default();
             let dt = 1. / 120.;
@@ -1130,6 +1070,10 @@ mod tests {
             assert!(camera.pitch > before.pitch);
             assert!(drill.weapon_motion().kick > 0.);
             let t = drill.traces().next().unwrap();
+            assert!(!t.impact);
+            drill.advance_rounds(0.04);
+            let t = drill.traces().next().unwrap();
+            assert!(t.impact);
             assert!((t.to[0] - before.x).abs() < 1e-5);
             assert!((t.to[2] - before.z).abs() < 1e-5);
             let rig = Wf516Rig::with_sight(drill.weapon_motion(), camera.roll, drill.sight());

@@ -21,6 +21,7 @@ const STEPS: [&[u8]; 6] = [
 struct Bank {
     cabin: [StaticSoundData; 6],
     rifle: StaticSoundData,
+    breaker: [StaticSoundData; 3],
     pm: [StaticSoundData; 4],
     steps: [StaticSoundData; 6],
 }
@@ -45,6 +46,7 @@ fn load() -> Result<&'static Bank, String> {
                 .map_err(|_| String::from("wrong number of footsteps"))?;
             Ok(Bank {
                 cabin: Cabin::ALL.map(cabin_sound),
+                breaker: std::array::from_fn(breaker_sound),
                 rifle,
                 steps,
                 pm: std::array::from_fn(pm_sound),
@@ -52,6 +54,46 @@ fn load() -> Result<&'static Bank, String> {
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+// Three original takes. Short crack, low hull resonance, reflected slap
+// and two metal impacts on the return stroke. No new APK samples.
+fn breaker_sound(take: usize) -> StaticSoundData {
+    let mut seed = 0x453a_da97u32.wrapping_add(take as u32 * 233);
+    let mut low = 0.;
+    let mut body = 0.;
+    let frames = (0..RATE)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = seed as f32 / u32::MAX as f32 * 2. - 1.;
+            low += 0.26 * (noise - low);
+            body += 0.048 * (low - body);
+            let env = |start: f32, rate: f32| {
+                if t >= start {
+                    (-(t - start) * rate).exp()
+                } else {
+                    0.
+                }
+            };
+            let tone = |hz: f32| (t * std::f32::consts::TAU * hz).sin();
+            let kick = tone(69. + take as f32 * 3. + 84. * env(0., 22.)) * env(0., 23.);
+            let crack = (noise * 0.91 + low * 1.32) * env(0., 65.);
+            let boom = (body * 2.1 + low * 0.57) * env(0., 8.) + 0.69 * kick;
+            let tail = (low * 0.43 + body * 0.88) * env(0.046, 13.) + body * 0.46 * env(0.115, 6.);
+            let bolt = (noise * 0.29 + tone(1451.) * 0.12) * (env(0.097, 130.) + env(0.172, 190.));
+            let v = (crack + boom + tail + bolt).tanh() * 0.93;
+            kira::Frame { left: v, right: v }
+        })
+        .collect::<Vec<_>>();
+    StaticSoundData {
+        sample_rate: RATE as u32,
+        frames: frames.into(),
+        settings: Default::default(),
+        slice: None,
+    }
 }
 
 /// Original stylized station sound effects. Generated once and shared by
@@ -185,6 +227,10 @@ impl DrillBank {
     pub fn cabin(&self, cue: Cabin) -> StaticSoundData {
         self.bank.cabin[cue as usize].clone()
     }
+    pub fn breaker_fire(&mut self) -> StaticSoundData {
+        self.previous = (self.previous + 1) % self.bank.breaker.len();
+        self.bank.breaker[self.previous].clone()
+    }
     pub fn pm_fire(&self) -> StaticSoundData {
         self.bank.pm[0].clone()
     }
@@ -270,9 +316,11 @@ pub mod android {
         pub fn emit_hostile(&mut self, distance: f32, pan: f32, voice: u8) {
             let _ = self.manager.play(self.bank.hostile(distance, pan, voice));
         }
-        pub fn emit(&mut self, shot: bool, reload: u8, steps: u8, pm: bool) {
+        pub fn emit(&mut self, shot: bool, reload: u8, steps: u8, pm: bool, breaker: bool) {
             if shot {
-                let _ = self.manager.play(if pm {
+                let _ = self.manager.play(if breaker {
+                    self.bank.breaker_fire()
+                } else if pm {
                     self.bank.pm_fire()
                 } else {
                     self.bank.fire(true)
@@ -299,6 +347,24 @@ pub mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn breaker_has_three_distinct_bounded_reports() {
+        let mut bank = DrillBank::new().unwrap();
+        let takes = [
+            bank.breaker_fire(),
+            bank.breaker_fire(),
+            bank.breaker_fire(),
+        ];
+        for (i, t) in takes.iter().enumerate() {
+            assert_eq!(t.frames.len(), RATE);
+            assert!(t
+                .frames
+                .iter()
+                .all(|f| f.left.abs() <= 0.94 && f.right.is_finite()));
+            assert!(t.frames.iter().any(|f| f.left.abs() > 0.5));
+            assert_ne!(t.frames[100].left, takes[(i + 1) % 3].frames[100].left);
+        }
+    }
     #[test]
     fn cabin_grains_have_headroom_and_fade() {
         let bank = DrillBank::new().unwrap();

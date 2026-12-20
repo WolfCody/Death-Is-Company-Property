@@ -25,6 +25,7 @@ pub struct Pose {
 pub struct Foreground {
     field: bool,
     pm: bool,
+    breaker: bool,
     depth: Vec<f32>,
     depth_size: (usize, usize),
     dirty_depth: Option<Bounds>,
@@ -68,6 +69,12 @@ impl Foreground {
         }
     }
 
+    pub fn breaker() -> Self {
+        Self {
+            breaker: true,
+            ..Self::gun_test()
+        }
+    }
     pub fn makarov() -> Self {
         Self {
             field: true,
@@ -109,6 +116,8 @@ impl Foreground {
         }
         let Ok(mesh) = (if self.pm {
             wf516::pm::mesh()
+        } else if self.breaker {
+            wf516::breaker_mesh()
         } else if self.field {
             wf516::field_mesh()
         } else {

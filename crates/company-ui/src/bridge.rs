@@ -87,7 +87,7 @@ impl Terminal {
         let dest = match page {
             Manifest if self.from_ship => return Screen::Walk,
             Home | Manifest | Appraisal => return Screen::Dock,
-            Order(Flight::Ferry | Flight::Tanker) => Scan,
+            Order(Flight::Ferry | Flight::Tanker | Flight::Relay) => Scan,
             Guns => self.arm_return,
             Sign(_) => Manifest,
             _ => Home,
@@ -218,9 +218,12 @@ impl Terminal {
                 );
             }
             Scan => {
-                for (i, flight) in [Flight::Ferry, Flight::Tanker].into_iter().enumerate() {
+                for (i, flight) in [Flight::Ferry, Flight::Tanker, Flight::Relay]
+                    .into_iter()
+                    .enumerate()
+                {
                     let o = book.order(flight).unwrap();
-                    let kind = if i == 0 { "ПАРОМ" } else { "ТАНКЕР" };
+                    let kind = ["ПАРОМ", "ТАНКЕР", "УЗЕЛ"][i];
                     let label = format!(
                         "{} {:03}  /  {}  +{}",
                         kind,
@@ -229,7 +232,7 @@ impl Terminal {
                         o.price
                     );
                     key(
-                        rect(12, 56 + i * 66, 336, 39),
+                        rect(12, 50 + i * 46, 336, 29),
                         Page(Order(flight)),
                         &label,
                         if i == 0 { TEAL } else { AMBER },
@@ -262,6 +265,7 @@ impl Terminal {
                     Some(Supply::Rifle),
                     Some(Supply::Carbine),
                     Some(Supply::Marksman),
+                    Some(Supply::Breaker),
                 ]
                 .into_iter()
                 .enumerate()
@@ -272,6 +276,7 @@ impl Terminal {
                         "30 / 30  АВТОМАТ",
                         "24 / 24  КАРАБИН",
                         "12 / 12  ОДИНОЧНЫЕ",
+                        "8 / 16  ВОЛНОЛОМ",
                     ][i];
                     let label = format!(
                         "{} {:5} {:3} КР   {}",
@@ -281,7 +286,7 @@ impl Terminal {
                         profile
                     );
                     key(
-                        rect(12, 42 + i * 35, 336, 31),
+                        rect(12, 42 + i * 30, 336, 28),
                         Button::Arm(item),
                         &label,
                         if self.gun == item {
@@ -293,7 +298,7 @@ impl Terminal {
                         },
                     );
                 }
-                key(rect(12, 199, 336, 33), Back, "ГОТОВО  >", TEAL);
+                key(rect(12, 202, 336, 30), Back, "ГОТОВО  >", TEAL);
             }
             Manifest if book.done() + 1 == JOBS.len() => {
                 for (i, e) in Ending::ALL.into_iter().enumerate() {
@@ -477,13 +482,16 @@ impl Terminal {
                 c.text(16, 171, "АВАНС 240 КР / ПОТЕРЯ КОМПЛЕКТА 450", 1, MUTED);
             }
             Scan => {
-                c.text(16, 36, "ПОИСК СУДОВ / ДВА СИГНАЛА БЕДСТВИЯ", 1, WHITE);
-                for (i, f) in [Flight::Ferry, Flight::Tanker].into_iter().enumerate() {
+                c.text(16, 36, "ТРИ СИГНАЛА / СВОБОДНЫЕ РЕЙСЫ", 1, WHITE);
+                for (i, f) in [Flight::Ferry, Flight::Tanker, Flight::Relay]
+                    .into_iter()
+                    .enumerate()
+                {
                     let o = book.order(f).unwrap();
                     let target = ITEMS[o.task.next(0).unwrap().0].name;
                     c.text(
                         18,
-                        102 + i * 66,
+                        82 + i * 46,
                         &format!("ЦЕЛЬ {}   ОХРАНА {}   РЕЙС ЗА ЛОМОМ", target, o.guards),
                         1,
                         MUTED,
@@ -496,6 +504,7 @@ impl Terminal {
                     Flight::Story => CHAPTERS[book.done() / 4],
                     Flight::Ferry => "ПАРОМ",
                     Flight::Tanker => "ТАНКЕР",
+                    Flight::Relay => "УЗЕЛ",
                 };
                 c.text(
                     16,
@@ -548,7 +557,7 @@ impl Terminal {
                 c.text(16, 30, "СНАБЖЕНИЕ / СПИСАНИЕ ПРИ ВЫСАДКЕ", 1, AMBER);
                 c.text(
                     16,
-                    185,
+                    191,
                     self.notice
                         .unwrap_or("ОДНО ОРУЖИЕ НА РЕЙС. ЦЕНА В КРЕДИТАХ."),
                     1,
@@ -749,7 +758,10 @@ mod tests {
     use super::*;
     #[test]
     fn all_briefings_and_replies_fit_the_instrument() {
-        for order in JOBS {
+        for order in JOBS
+            .into_iter()
+            .chain(Terminal::default().payroll.book.order(Flight::Relay))
+        {
             for signal in order.signal {
                 assert!(signal.chars().count() <= 22);
             }
@@ -766,6 +778,7 @@ mod tests {
             Deck::Scan,
             Deck::Guns,
             Deck::Order(Flight::Ferry),
+            Deck::Order(Flight::Relay),
             Deck::Manifest,
             Deck::Journal(0),
         ] {

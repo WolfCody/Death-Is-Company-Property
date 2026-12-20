@@ -100,3 +100,29 @@ fn field_sleeves_keep_the_anchors_and_gpu_translations_follow_the_cpu() {
         }
     }
 }
+
+#[test]
+fn breaker_has_its_own_bore_and_moving_hardware() {
+    use wolf_engine::wf516::{breaker_mesh, VK8_MUZZLE};
+    let gun = breaker_mesh().unwrap();
+    assert_ne!(gun.muzzle_socket, mesh().unwrap().muzzle_socket);
+    assert_eq!(gun.muzzle_socket, VK8_MUZZLE);
+    let rest = gun.triangles();
+    let mut posed = rest.to_vec();
+    assert!(rest.iter().any(|f| f.uv == Some([[20., 0.]; 3])));
+    assert!(rest
+        .iter()
+        .flat_map(|f| f.points)
+        .all(|p| p.iter().all(|v| v.is_finite()) && p[0] <= VK8_MUZZLE[0] + 1e-5));
+    for (time, part) in [(0.31, MeshPart::Magazine), (0.84, MeshPart::Bolt)] {
+        gun.pose_into(time, 0., &mut posed).unwrap();
+        for moving in [part, MeshPart::SupportPaw] {
+            assert!(rest
+                .iter()
+                .zip(&posed)
+                .any(|(a, b)| a.part == moving && a.points != b.points));
+        }
+    }
+    gun.pose_into(1., 0., &mut posed).unwrap();
+    assert_eq!(posed, rest);
+}
