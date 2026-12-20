@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Four-finger mobile controls for the isolated game drill. Original Company
 //! terminal colors; no Dungeon or Shattered UI assets.
+use super::lettering::glyph;
 use super::{Color, Rect, AMBER, EDGE, MUTED, RED, TEAL, WHITE};
 use company_game::drill::shift::{Supply, ARMS};
-use font8x8::{UnicodeFonts, BASIC_FONTS};
 
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 216;
@@ -815,7 +815,7 @@ impl Paint<'_> {
     }
     fn text(&mut self, x: usize, y: usize, s: &str, c: Color) {
         for (i, ch) in s.chars().enumerate() {
-            if let Some(g) = BASIC_FONTS.get(ch) {
+            if let Some(g) = glyph(ch) {
                 for (row, bits) in g.into_iter().enumerate() {
                     for k in 0..8 {
                         if bits & (1 << k) != 0 {
@@ -962,6 +962,12 @@ pub fn station_overlay(
     }
     let mut p = Paint(pixels);
     let panel = [12, 22, 26, 255];
+    if let Some([first, second]) = drill.signal() {
+        p.fill(super::rect(174, 53, 186, 26), panel);
+        p.fill(super::rect(174, 53, 2, 26), AMBER);
+        p.text(180, 57, first, AMBER);
+        p.text(180, 68, second, WHITE);
+    }
     p.fill(MODEL, panel);
     p.fill(super::rect(184, 19, 47, 9), panel);
     p.text(185, 20, drill.weapon_name(), TEAL);
@@ -969,13 +975,27 @@ pub fn station_overlay(
         ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
     } else {
         match drill.action() {
-            Some(Action::Dock) => ("DOCK", format!("RETURN / {} CR", drill.cargo()), TEAL),
+            Some(Action::Dock) if drill.objective().is_some() => {
+                ("DOCK", "УЙТИ БЕЗ ЗАКАЗА".to_owned(), AMBER)
+            }
+            Some(Action::Dock) => ("DOCK", format!("НА БОРТ / {} КР", drill.cargo()), TEAL),
+            Some(Action::Work(i, scan)) => (
+                if scan { "SCAN" } else { "TAKE" },
+                format!("{} / ПО ЗАКАЗУ", ITEMS[i].name),
+                TEAL,
+            ),
+            Some(Action::Locked) => ("----", "СНАЧАЛА К РАМКЕ".to_owned(), RED),
             Some(Action::Recover(i)) => ("TAKE", format!("{} / RECOVER", ARMS[i].0), TEAL),
+            Some(Action::Take(0)) => ("TAKE", "COIL +80 / МАРШРУТ ВЫКЛ".to_owned(), AMBER),
             Some(Action::Take(i)) => (
                 "TAKE",
                 format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
                 AMBER,
             ),
+            None if drill.fulfilled() => ("----", format!("К ШЛЮЗУ / {} КР", drill.cargo()), TEAL),
+            None if drill.objective().is_some() => {
+                ("----", format!("ЛОМ {} / К РАМКЕ", drill.cargo()), WHITE)
+            }
             None if missing.count_ones() as usize == ITEMS.len() => {
                 ("----", format!("BAG {} / TO DOCK", drill.cargo()), TEAL)
             }
@@ -1021,7 +1041,7 @@ pub fn station_overlay(
     }
     p.text(MODEL.x + 7, MODEL.y + 9, key, color);
     p.fill(super::rect(150, 176, 180, 11), panel);
-    p.text(240 - line.len() * 4, 178, &line, color);
+    p.text(240 - line.chars().count() * 4, 178, &line, color);
     p.fill(super::rect(106, 56, 64, 66), panel);
     p.text(108, 112, site.name(), TEAL);
     for (i, &wall) in site.grid().iter().enumerate() {
@@ -1032,6 +1052,11 @@ pub fn station_overlay(
     let dot = |v: wolf_engine::Vec2| {
         super::rect(106 + (2. * v.x) as usize, 56 + (2. * v.y) as usize, 3, 3)
     };
+    if drill.guide_powered() {
+        for (x, y) in site.guide(pos, drill.objective().map(|(i, _)| i)) {
+            p.fill(super::rect(107 + 2 * x, 57 + 2 * y, 1, 1), TEAL);
+        }
+    }
     p.fill(dot(SPAWN), TEAL);
     for (i, v) in site.loot().into_iter().enumerate() {
         if missing & (1 << i) == 0 {
@@ -1042,6 +1067,25 @@ pub fn station_overlay(
         p.fill(dot(a.pos), [145, 195, 255, 255]);
     }
 
+    if let Some((i, scan)) = drill.objective() {
+        let point = dot(site.loot()[i]);
+        let x = point.x - 2;
+        let y = point.y - 2;
+        for delta in [0, 6] {
+            p.fill(super::rect(x + delta, y, 1, 7), WHITE);
+            p.fill(super::rect(x, y + delta, 7, 1), WHITE);
+        }
+        p.fill(super::rect(106, 122, 90, 11), panel);
+        p.text(
+            108,
+            124,
+            &format!("{} {}", if scan { "SCAN" } else { "TAKE" }, ITEMS[i].name),
+            TEAL,
+        );
+    } else if drill.fulfilled() {
+        p.fill(super::rect(106, 122, 90, 11), panel);
+        p.text(108, 124, "ЦЕЛЬ: DOCK", TEAL);
+    }
     let (s, c) = drill.view().yaw.sin_cos();
     let marker = dot(pos);
     p.fill(marker, WHITE);

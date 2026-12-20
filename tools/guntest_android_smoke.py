@@ -91,19 +91,42 @@ _, cursor = wait_log(LOG + " bodycam true", cursor)
 tap(60, 202, settings)
 terminal, cursor = on_panel("Terminal", cursor)
 
-# PLAY starts a live shift immediately. Verify all three geometries and PM.
-for name in ["NOON", "HOLD 06", "DRYDOCK"]:
-    tap(105, 150, terminal)
-    _, cursor = wait_log(LOG + " site " + name, cursor)
+# Exercise the actual tug terminal, gun purchase, and both distress signals.
+tap(105, 150, terminal)
+home, cursor = on_panel(r"Bridge\(Home\)", cursor)
+screen("01-bridge")
+for name, weapon in [("NOON", "PM"), ("FERRY", "C24"), ("TANKER", "PM")]:
+    if name == "NOON":
+        tap(65, 155, home)
+        handover, cursor = on_panel(r"Bridge\(Handover\)", cursor)
+        tap(280, 210, handover)
+    else:
+        if name == "FERRY":
+            tap(285, 155, home)
+            guns, cursor = on_panel(r"Bridge\(Guns\)", cursor)
+            tap(130, 125, guns)
+            screen("01-guns")
+            tap(150, 215, guns)
+            home, cursor = on_panel(r"Bridge\(Home\)", cursor)
+        tap(170, 155, home)
+        scan, cursor = on_panel(r"Bridge\(Scan\)", cursor)
+        tap(120, 75 if name == "FERRY" else 140, scan)
+    order, cursor = on_panel(r"Bridge\(Order", cursor)
+    tap(280, 210, order)
+    _, cursor = wait_log(LOG + " site " + name + " weapon " + weapon, cursor)
     shift, cursor = on_panel("Drill", cursor)
     time.sleep(0.25)
-    screen("site-" + name.replace(" ", "-"))
+    screen("site-" + name)
     if name == "NOON":
         tap(436, 31, shift)
         _, cursor = wait_log(LOG + " pm 7 24", cursor)
         screen("site-noon-pm")
     tap(387, 52, shift)
-    terminal, cursor = on_panel("Terminal", cursor)
+    report, cursor = on_panel(r"Bridge\(Report\)", cursor)
+    tap(60, 210, report)
+    home, cursor = on_panel(r"Bridge\(Home\)", cursor)
+tap(55, 210, home)
+terminal, cursor = on_panel("Terminal", cursor)
 screen("01e-payroll")
 tap(285, 150, terminal)
 settings, cursor = on_panel("Settings", cursor)

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Platform-independent presentation for the corporate terminal and suit HUD.
+mod bridge;
+pub use bridge::Deck;
+use company_game::{
+    drill::shift::{Payroll, Supply},
+    story::{Decision, Flight},
+};
 mod lettering;
 mod radio;
 pub use radio::RadioPage;
@@ -27,6 +33,7 @@ const RED: Color = [255, 116, 112, 255];
 pub enum Screen {
     #[default]
     Terminal,
+    Bridge(Deck),
     Briefing,
     Radio(RadioPage),
     Settings,
@@ -193,6 +200,10 @@ impl Viewport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Button {
     Shift,
+    Page(Deck),
+    Arm(Option<Supply>),
+    Decide(Decision),
+    Deploy(Flight),
     Github,
     Youtube,
     Story,
@@ -229,10 +240,14 @@ pub struct Terminal {
     screen: Screen,
     drill_return: Screen,
     pub campaign: bool,
-    pub site: wolf_engine::noon::Site,
+    pub payroll: Payroll,
+    pub flight: Flight,
+    gun: Option<Supply>,
+    arm_return: Deck,
+    radio_return: Option<Deck>,
+    notice: Option<&'static str>,
     link: Option<ExternalLink>,
     pub paused: bool,
-    pub cash: i64,
     pub save_error: bool,
     pub receipt: Option<company_game::drill::shift::Receipt>,
     radio_english: bool,
@@ -260,6 +275,11 @@ impl Terminal {
         let (x, y) = p?;
         let in_rect = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         match self.screen {
+            Screen::Bridge(page) => self
+                .bridge_keys(page)
+                .into_iter()
+                .find(|k| in_rect(k.area))
+                .map(|k| k.button),
             Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Shift),
             Screen::Terminal if in_rect(SETTINGS) => Some(Button::Settings),
             Screen::Settings if in_rect(OPTION_SFX) => Some(Button::Sfx),
@@ -306,18 +326,30 @@ impl Terminal {
                 Button::Github => self.link = Some(ExternalLink::Github),
                 Button::Youtube => self.link = Some(ExternalLink::Youtube),
                 Button::Story => self.screen = Screen::Briefing,
-                Button::Call => self.screen = Screen::Radio(RadioPage::Incoming),
+                Button::Call => {
+                    self.radio_return = if let Screen::Bridge(page) = self.screen {
+                        Some(page)
+                    } else {
+                        None
+                    };
+                    self.screen = Screen::Radio(RadioPage::Incoming);
+                }
                 Button::Language => self.radio_english = !self.radio_english,
                 Button::First | Button::Second => {
                     if let Screen::Radio(page) = self.screen {
-                        self.screen = page
-                            .choose(button == Button::First)
-                            .map_or(Screen::Briefing, Screen::Radio);
+                        self.screen = page.choose(button == Button::First).map_or_else(
+                            || self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
+                            Screen::Radio,
+                        );
                     }
                 }
                 Button::Back => {
                     self.back();
                 }
+                Button::Page(_) | Button::Arm(_) | Button::Decide(_) | Button::Deploy(_) => {
+                    self.bridge_action(button)
+                }
+                Button::Shift if !self.paused => self.open_bridge(),
                 Button::Drill | Button::Shift => {
                     self.campaign = button == Button::Shift;
                     self.drill_return = self.screen;
@@ -333,9 +365,11 @@ impl Terminal {
                     self.screen = match self.screen {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
-                        Screen::Suit | Screen::Drill | Screen::Settings | Screen::Radio(_) => {
-                            self.screen
-                        }
+                        Screen::Suit
+                        | Screen::Drill
+                        | Screen::Settings
+                        | Screen::Bridge(_)
+                        | Screen::Radio(_) => self.screen,
                     };
                 }
             }
@@ -352,7 +386,9 @@ impl Terminal {
         self.cancel();
         self.screen = match self.screen {
             Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
-            Screen::Suit | Screen::Radio(_) => Screen::Briefing,
+            Screen::Bridge(page) => self.bridge_back(page),
+            Screen::Suit => Screen::Briefing,
+            Screen::Radio(_) => self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
             Screen::Drill => self.drill_return,
         };
         changed
@@ -365,6 +401,10 @@ impl Terminal {
         };
         pixels.fill(BLACK);
         let mut c = Canvas(pixels);
+        if let Screen::Bridge(page) = self.screen {
+            self.render_bridge(&mut c, page);
+            return true;
+        }
         for y in (32..176).step_by(12) {
             c.fill(rect(0, y, WIDTH, 1), GRID);
         }
@@ -374,7 +414,7 @@ impl Terminal {
         c.text(27, 11, "DIC/P  //  WOLF ENGINE", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
-            Screen::Drill => return false,
+            Screen::Drill | Screen::Bridge(_) => return false,
             Screen::Radio(page) => page.render(
                 &mut c,
                 self.radio_english,
@@ -384,43 +424,35 @@ impl Terminal {
             Screen::Terminal => {
                 c.text(16, 43, "DEATH IS", 2, WHITE);
                 c.text(16, 63, "COMPANY PROPERTY", 2, AMBER);
+                c.text(16, 88, "БАНКА СУПА СТОИТ ДОРОЖЕ ТВОЕЙ ЖИЗНИ", 1, WHITE);
                 c.text(
                     16,
-                    88,
-                    &format!(
-                        "{}  /  CASH {}  DEBT {}",
-                        self.site.name(),
-                        self.cash,
-                        data.debt
-                    ),
-                    1,
-                    TEAL,
-                );
-                if self.save_error {
-                    c.text(16, 103, "PAYROLL SAVE UNAVAILABLE", 1, RED);
-                } else if let Some(r) = &self.receipt {
-                    let msg = if r.lost {
-                        "GEAR -450 / BODY 0".to_owned()
+                    106,
+                    if self.save_error {
+                        "ОШИБКА СОХРАНЕНИЯ"
+                    } else if self.paused {
+                        "РЕЙС НА ПАУЗЕ"
+                    } else if self.payroll.book.pending() {
+                        "ГРУЗ НА БОРТУ / ЖДЁМ ПОДПИСЬ"
                     } else {
-                        format!("SOLD {} / PAID {}", r.gross, r.paid)
-                    };
-                    c.text(16, 103, &msg, 1, if r.lost { RED } else { TEAL });
-                } else {
-                    c.text(16, 103, "17 JUL 2186 / CONTRACT", 1, MUTED);
-                }
+                        "ПТ-6 ПОЛСТАВКИ  /  ОРБИТА ОЛОВА"
+                    },
+                    1,
+                    if self.save_error { RED } else { TEAL },
+                );
                 c.button(
                     DIRECT_DRILL,
                     if self.paused {
-                        "CONTINUE  >"
+                        "ПРОДОЛЖИТЬ  >"
                     } else {
-                        "PLAY  >"
+                        "НА БУКСИР  >"
                     },
                     true,
                     self.is_pressed(Button::Shift),
                 );
                 c.button(
                     SETTINGS,
-                    "SETTINGS",
+                    "НАСТРОЙКИ",
                     false,
                     self.is_pressed(Button::Settings),
                 );
@@ -497,7 +529,7 @@ impl Terminal {
                 c.text(
                     16,
                     88,
-                    &format!("CASH {}    DEBT {}", self.cash, data.debt),
+                    &format!("CASH {}    DEBT {}", self.payroll.cash, self.payroll.debt),
                     1,
                     AMBER,
                 );
@@ -514,7 +546,7 @@ impl Terminal {
                     if self.paused {
                         "RESUME 001"
                     } else {
-                        "DEPLOY 001  >"
+                        "НА БУКСИР  >"
                     },
                     true,
                     self.is_pressed(Button::Shift),
@@ -634,6 +666,10 @@ mod menu_tests {
     fn shortcut_returns_to_home_but_contract_drill_returns_to_suit() {
         let mut t = Terminal::default();
         tap(&mut t, 70, 151);
+        assert_eq!(t.screen(), Screen::Bridge(crate::Deck::Home));
+        tap(&mut t, 55, 155);
+        tap(&mut t, 282, 212);
+        tap(&mut t, 282, 212);
         assert_eq!(t.screen(), Screen::Drill);
         assert!(t.campaign);
         assert!(t.back());

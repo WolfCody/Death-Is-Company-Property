@@ -94,7 +94,6 @@ impl CameraSample {
 struct AppUi {
     terminal: Terminal,
     readout: SuitReadout,
-    payroll: company_game::drill::shift::Payroll,
     paused_shift: Option<Drill>,
     controls: Controls,
     drill: Option<Drill>,
@@ -173,7 +172,7 @@ impl AppUi {
         self.cancel();
         if let Some(d) = self.drill.take() {
             if d.station().is_some() {
-                self.terminal.receipt = self.payroll.settle(&d);
+                self.terminal.receipt = self.terminal.payroll.settle(&d);
                 self.terminal.paused = self.terminal.receipt.is_none();
                 if self.terminal.paused {
                     self.readout.health = d.health();
@@ -182,13 +181,15 @@ impl AppUi {
                 } else {
                     self.readout.health = 100;
                     self.readout.salvage = 0;
-                    self.readout.debt = self.payroll.debt;
-                    self.terminal.cash = self.payroll.cash;
-                    self.terminal.site = self.payroll.site;
+                    self.readout.debt = self.terminal.payroll.debt;
                 }
             }
         }
+        let settled = self.is_drill() && self.terminal.campaign && !self.terminal.paused;
         self.terminal.back();
+        if settled {
+            self.terminal.arrive();
+        }
     }
 
     fn pointer_move(&mut self, id: i32, [x, y]: [f32; 2], viewport: Option<Viewport>) {
@@ -248,9 +249,7 @@ impl AppUi {
                 }
                 if let Some(item) = self.controls.take_order() {
                     if let Some(d) = &mut self.drill {
-                        if d.buy(item) {
-                            self.terminal.cash = d.dock_balance().unwrap_or(self.payroll.cash);
-                        }
+                        d.buy(item);
                     }
                 }
                 if self.controls.take_exit() {
@@ -281,13 +280,17 @@ impl AppUi {
                     self.drill = Some(if self.terminal.campaign {
                         self.paused_shift
                             .take()
-                            .unwrap_or_else(|| self.payroll.launch_site(self.payroll.site))
+                            .unwrap_or_else(|| self.terminal.depart())
                     } else {
                         Drill::default()
                     });
                     #[cfg(all(target_os = "android", feature = "device-smoke"))]
-                    if let Some(site) = self.drill.as_ref().and_then(Drill::site) {
-                        log::warn!("COMPANY_SMOKE site {}", site.name());
+                    if let Some(d) = self.drill.as_ref().filter(|d| d.site().is_some()) {
+                        log::warn!(
+                            "COMPANY_SMOKE site {} weapon {}",
+                            d.site().unwrap().name(),
+                            d.weapon_name()
+                        );
                     }
                 }
             }
@@ -537,7 +540,6 @@ impl AppUi {
         let contract = company_game::Contract::default();
         Self {
             terminal: Terminal::default(),
-            payroll: Default::default(),
             paused_shift: None,
             readout: SuitReadout {
                 health: contract.player.health.clamp(0., 100.) as u8,
@@ -712,9 +714,7 @@ pub fn run(app: AndroidApp) {
         match crate::payroll_save::load(dir) {
             Ok(save) => {
                 ui.readout.debt = save.debt;
-                ui.terminal.cash = save.cash;
-                ui.terminal.site = save.site;
-                ui.payroll = save;
+                ui.terminal.payroll = save;
             }
             Err(e) => {
                 ui.terminal.save_error = true;
@@ -724,8 +724,8 @@ pub fn run(app: AndroidApp) {
     }
     // Keep unreadable saves intact until they can be loaded again.
     ui.terminal.save_error |= preferences_dir.is_none();
-    let mut checkpoint =
-        (!ui.terminal.save_error).then(|| crate::payroll_save::Checkpoint::new(ui.payroll.clone()));
+    let mut checkpoint = (!ui.terminal.save_error)
+        .then(|| crate::payroll_save::Checkpoint::new(ui.terminal.payroll.clone()));
     // Decode the shared banks away from the first trigger/footstep.
     if ui.terminal.settings().sfx {
         let _ = std::thread::Builder::new()
@@ -998,7 +998,7 @@ pub fn run(app: AndroidApp) {
             }
         }
         if let (Some(save), Some(dir)) = (&mut checkpoint, &preferences_dir) {
-            if let Some(result) = save.flush(dir, &ui.payroll, now) {
+            if let Some(result) = save.flush(dir, &ui.terminal.payroll, now) {
                 ui.terminal.save_error = result.is_err();
                 if let Err(e) = result {
                     log::warn!("Payroll save: {e}");
@@ -1185,10 +1185,109 @@ mod tests {
     }
 
     #[test]
+    fn bridge_equips_each_selected_weapon_on_first_flight_and_keeps_it_on_pause() {
+        for (y, weapon, mag, cost) in [
+            (90., "WF516", 30, 160),
+            (128., "C24", 24, 110),
+            (160., "L12", 12, 210),
+        ] {
+            let mut ui = AppUi::new();
+            tap(&mut ui, 105., 150.);
+            tap(&mut ui, 285., 156.);
+            tap(&mut ui, 120., y);
+            tap(&mut ui, 120., y);
+            tap(&mut ui, 120., 210.);
+            tap(&mut ui, 60., 156.);
+            tap(&mut ui, 280., 210.);
+            tap(&mut ui, 280., 210.);
+            let d = ui.drill.as_ref().unwrap();
+            assert_eq!(d.weapon_name(), weapon);
+            assert_eq!(d.ammo(), (mag, mag));
+            assert_eq!(d.dock_balance(), Some(240 - cost));
+            assert_eq!(ui.terminal.payroll.cash, 240);
+            tap(&mut ui, 384., 199.);
+            tap(&mut ui, 105., 150.);
+            assert_eq!(ui.drill.as_ref().unwrap().weapon_name(), weapon);
+            tap(&mut ui, 387., 52.);
+            assert_eq!(ui.terminal.payroll.cash, 240 - cost);
+        }
+    }
+    // Drive the real stick with the wrist map. No position writes or skipped collision.
+    fn follow_guide(ui: &mut AppUi) {
+        let d = ui.drill.as_ref().unwrap();
+        let path = d
+            .site()
+            .unwrap()
+            .guide(d.station().unwrap().0, d.objective().map(|p| p.0));
+        edge(ui, 1, [61., 162.], true);
+        for (x, y) in path {
+            for _ in 0..120 {
+                let pos = ui.drill.as_ref().unwrap().station().unwrap().0;
+                let dx = x as f32 + 0.5 - pos.x;
+                let dy = y as f32 + 0.5 - pos.y;
+                if dx.hypot(dy) < 0.28 {
+                    break;
+                }
+                move_touch(ui, 1, [61. + dx * 25., 162. - dy * 25.]);
+                ui.step();
+            }
+        }
+        edge(ui, 1, [61., 162.], false);
+        for _ in 0..25 {
+            ui.step();
+        }
+        ui.frame(true);
+        tap(ui, 387., 52.);
+    }
+
+    #[test]
+    fn first_order_can_be_walked_and_signed_after_restarting_at_the_tug() {
+        use company_ui::Deck;
+        let mut ui = AppUi::new();
+        start_job(&mut ui);
+        follow_guide(&mut ui);
+        assert_eq!(ui.drill.as_ref().unwrap().objective(), Some((1, false)));
+        follow_guide(&mut ui);
+        assert!(ui.drill.as_ref().unwrap().fulfilled());
+        follow_guide(&mut ui);
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Manifest));
+        let snapshot = ui.terminal.payroll.encode();
+        for (y, cash, kept) in [(160., 480, false), (210., 240, true)] {
+            let mut resumed = AppUi::new();
+            resumed.terminal.payroll =
+                company_game::drill::shift::Payroll::decode(&snapshot).unwrap();
+            tap(&mut resumed, 105., 150.);
+            assert_eq!(resumed.terminal.screen(), Screen::Bridge(Deck::Manifest));
+            tap(&mut resumed, 130., y);
+            assert_eq!(resumed.terminal.screen(), Screen::Bridge(Deck::Journal(1)));
+            assert_eq!(resumed.terminal.payroll.cash, cash);
+            assert_eq!(resumed.terminal.payroll.book.kept(1), kept);
+            tap(&mut resumed, 280., 210.);
+            assert_eq!(resumed.terminal.payroll.book.done(), 1);
+            tap(&mut resumed, 280., 210.);
+            assert_eq!(
+                resumed.drill.as_ref().unwrap().objective(),
+                Some((3, false))
+            );
+        }
+    }
+    #[test]
+    fn first_shift_scan_is_not_an_immediate_sale() {
+        let mut ui = AppUi::new();
+        start_job(&mut ui);
+        walk(&mut ui, 0., -42., 42);
+        tap(&mut ui, 387., 52.);
+        let d = ui.drill.as_ref().unwrap();
+        assert_eq!(d.objective(), Some((1, false)));
+        assert_eq!(d.cargo(), 0);
+        assert_eq!(d.hostile_count(), 0);
+        ui.frame(true);
+    }
+    #[test]
     fn touch_order_requires_release_inside_and_charges_once() {
         let mut ui = AppUi::new();
-        ui.payroll.cash = 200;
-        tap(&mut ui, 105., 150.);
+        ui.terminal.payroll.cash = 200;
+        start_job(&mut ui);
         edge(&mut ui, 10, [155., 160.], true);
         edge(&mut ui, 10, [230., 160.], false);
         assert!(ui.drill.as_ref().unwrap().pistol());
@@ -1196,13 +1295,22 @@ mod tests {
         tap(&mut ui, 155., 160.);
         assert_eq!(ui.drill.as_ref().unwrap().ammo(), (30, 30));
         tap(&mut ui, 387., 52.);
-        assert_eq!(ui.payroll.cash, 40);
+        assert_eq!(ui.terminal.payroll.cash, 40);
+    }
+    fn start_job(ui: &mut AppUi) {
+        tap(ui, 105., 150.);
+        tap(ui, 65., 155.);
+        tap(ui, 285., 208.);
+        tap(ui, 285., 208.);
     }
     #[test]
     fn shift_pauses_across_lab_and_returns_with_cargo() {
         let mut ui = AppUi::new();
         tap(&mut ui, 105., 150.);
-        assert!(ui.drill.as_ref().unwrap().station().is_some());
+        tap(&mut ui, 170., 155.);
+        tap(&mut ui, 110., 75.);
+        tap(&mut ui, 285., 208.);
+        assert_eq!(ui.drill.as_ref().unwrap().site().unwrap().name(), "FERRY");
         walk(&mut ui, 0., -42., 42);
         tap(&mut ui, 387., 52.);
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
@@ -1217,9 +1325,12 @@ mod tests {
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
-        assert_eq!(ui.terminal.screen(), Screen::Terminal);
-        assert_eq!(ui.terminal.site.name(), "HOLD 06");
-        assert_eq!(ui.terminal.cash, 80);
+        assert_eq!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Report)
+        );
+        assert_eq!(ui.terminal.payroll.book.done(), 0);
+        assert_eq!(ui.terminal.payroll.cash, 240 + 80);
         assert!(!ui.terminal.paused);
     }
 
@@ -1509,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn one_tap_drill_from_home_and_settings_apply_without_losing_contract() {
+    fn bridge_from_home_and_settings_apply_without_losing_contract() {
         let mut ui = AppUi::new();
         let original = ui.readout;
         tap(&mut ui, 285., 150.);
@@ -1522,7 +1633,7 @@ mod tests {
         assert!(ui_settings.look.multiplier() > 1.);
         assert_eq!(ui_settings.fps.as_hz(), 30);
         ui.back();
-        tap(&mut ui, 105., 150.);
+        start_job(&mut ui);
         assert!(ui.is_live_drill());
         ui.frame(true);
         let no_bodycam = ui.pixels.clone();
