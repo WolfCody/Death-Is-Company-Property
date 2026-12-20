@@ -48,8 +48,11 @@ pub struct ArenaGpu {
     pistol: rifle::Rifle,
     station: Option<wolf_engine::noon::Site>,
     programs: [gl::Id; 3],
-    vao: [gl::Id; 3],
-    vbo: [gl::Id; 2],
+    ship_program: gl::Id,
+    ship_uniforms: [i32; 6],
+    ship_count: i32,
+    vao: [gl::Id; 4],
+    vbo: [gl::Id; 3],
     textures: [gl::Id; 3],
     frame: gl::Id,
     depth: gl::Id,
@@ -326,8 +329,8 @@ impl ArenaGpu {
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
-            gl::glGenVertexArrays(3, this.vao.as_mut_ptr());
-            gl::glGenBuffers(2, this.vbo.as_mut_ptr());
+            gl::glGenVertexArrays(4, this.vao.as_mut_ptr());
+            gl::glGenBuffers(3, this.vbo.as_mut_ptr());
             gl::glGenTextures(3, this.textures.as_mut_ptr());
             gl::glGenFramebuffers(1, &mut this.frame);
             gl::glGenRenderbuffers(1, &mut this.depth);
@@ -567,6 +570,77 @@ impl ArenaGpu {
         } else {
             self.rifle.draw(foreground, view, scale);
         }
+        self.finish(viewport, time, bodycam, optics, hud)
+    }
+
+    pub fn ship(
+        &mut self,
+        viewport: [i32; 4],
+        camera: Camera,
+        links: u8,
+        hud: RgbaLayer<'_>,
+    ) -> Result<(), String> {
+        if self.ship_program == 0 {
+            self.ship_program = program(WORLD_VERT, include_str!("ship.frag"))?;
+            self.ship_uniforms = [
+                c"u_eye",
+                c"u_right",
+                c"u_up",
+                c"u_forward",
+                c"u_scale",
+                c"u_links",
+            ]
+            .map(|name| uniform(self.ship_program, name));
+            let hull = company_ui::ship::Hull::default();
+            let mut vertices = Vec::with_capacity(hull.faces.len() * 6);
+            for q in hull.faces {
+                let [a, b, c, d] = q.corners;
+                let [r, g, b0] = q.color.map(|v| f32::from(v) / 255.);
+                let color = [r, g, b0, f32::from(q.material)];
+                push(&mut vertices, [a, b, c], color);
+                push(&mut vertices, [a, c, d], color);
+            }
+            bind_attributes(self.vao[3], self.vbo[2]);
+            upload(&vertices, gl::STATIC);
+            self.ship_count = vertices.len() as i32;
+        }
+        let size = [1280, 576];
+        self.target(size)?;
+        // Both sides of stencils, pressure frames and viewport glass are visible.
+        unsafe {
+            gl::glDisable(gl::SCISSOR);
+            gl::glDisable(gl::BLEND);
+            gl::glDisable(gl::CULL);
+            gl::glEnable(gl::DEPTH_TEST);
+            gl::glDepthMask(1);
+            gl::glDepthFunc(gl::LEQUAL);
+            gl::glClearColor(0.008, 0.010, 0.014, 1.);
+            gl::glClear(gl::COLOR | gl::DEPTH);
+            gl::glUseProgram(self.ship_program);
+            for (i, [x, y, z]) in basis(camera).into_iter().enumerate() {
+                gl::glUniform3f(self.ship_uniforms[i], x, y, z);
+            }
+            let fy = 1.376_381_9;
+            gl::glUniform2f(
+                self.ship_uniforms[4],
+                fy * size[1] as f32 / size[0] as f32,
+                fy,
+            );
+            gl::glUniform1i(self.ship_uniforms[5], i32::from(links));
+            gl::glBindVertexArray(self.vao[3]);
+            gl::glDrawArrays(gl::TRI, 0, self.ship_count);
+        }
+        self.finish(viewport, 0., false, BodycamOptics::default(), Some(hud))
+    }
+
+    fn finish(
+        &mut self,
+        viewport: [i32; 4],
+        time: f32,
+        bodycam: bool,
+        optics: BodycamOptics,
+        hud: Option<RgbaLayer<'_>>,
+    ) -> Result<(), String> {
         self.clear_window(viewport);
         bind_texture(self.textures[0]);
         // Fullscreen triangle samples the offscreen texture; all 3D has happened.
@@ -602,12 +676,12 @@ impl Drop for ArenaGpu {
         // NativeActivity owner drops this value before making EGL non-current.
         // GLES permits deletion of zero names for partially allocated objects.
         unsafe {
-            gl::glDeleteVertexArrays(3, self.vao.as_ptr());
-            gl::glDeleteBuffers(2, self.vbo.as_ptr());
+            gl::glDeleteVertexArrays(4, self.vao.as_ptr());
+            gl::glDeleteBuffers(3, self.vbo.as_ptr());
             gl::glDeleteTextures(3, self.textures.as_ptr());
             gl::glDeleteRenderbuffers(1, &self.depth);
             gl::glDeleteFramebuffers(1, &self.frame);
-            for p in self.programs {
+            for p in self.programs.into_iter().chain([self.ship_program]) {
                 if p != 0 {
                     gl::glDeleteProgram(p);
                 }

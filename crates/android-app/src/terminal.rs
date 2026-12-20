@@ -93,6 +93,7 @@ impl CameraSample {
 
 struct AppUi {
     terminal: Terminal,
+    ship: company_ui::ship::Ship,
     readout: SuitReadout,
     paused_shift: Option<Drill>,
     controls: Controls,
@@ -138,8 +139,14 @@ impl AppUi {
         self.is_drill() && self.inspect.is_none()
     }
 
+    fn walking(&self) -> bool {
+        self.terminal.screen() == Screen::Walk
+    }
+    fn active_scene(&self) -> bool {
+        self.walking() || self.is_live_drill()
+    }
     fn frame_size(&self) -> (usize, usize) {
-        if self.is_drill() {
+        if self.is_drill() || self.walking() {
             (hud::WIDTH, hud::HEIGHT)
         } else {
             (WIDTH, HEIGHT)
@@ -155,6 +162,7 @@ impl AppUi {
         self.previous = None;
         self.alpha = 1.;
         self.terminal.cancel();
+        self.ship.cancel();
         self.controls.cancel();
         if let Some(drill) = &mut self.drill {
             drill.suspend_motion();
@@ -189,10 +197,23 @@ impl AppUi {
         self.terminal.back();
         if settled {
             self.terminal.arrive();
+            self.ship
+                .walk
+                .arrive(self.terminal.receipt.as_ref().is_some_and(|r| r.lost));
         }
     }
 
     fn pointer_move(&mut self, id: i32, [x, y]: [f32; 2], viewport: Option<Viewport>) {
+        if self.walking() {
+            if let Some(v) = viewport {
+                self.ship.moved(
+                    id,
+                    v.local_xy(x, y),
+                    v.scale * self.terminal.settings().look.multiplier(),
+                );
+            }
+            return;
+        }
         if !self.is_drill() {
             return;
         }
@@ -215,7 +236,19 @@ impl AppUi {
         viewport: Option<Viewport>,
         landscape: bool,
     ) {
-        if self.is_drill() {
+        if self.walking() {
+            if !landscape || viewport.is_none() {
+                self.ship.cancel();
+                return;
+            }
+            let p = viewport.unwrap().local_xy(x, y);
+            if down {
+                self.ship.down(&self.terminal, id, p);
+            } else {
+                self.pointer_move(id, [x, y], viewport);
+                self.ship.up(&mut self.terminal, id, p);
+            }
+        } else if self.is_drill() {
             // Android can coalesce the final drag into ACTION_UP.
             if !down && landscape {
                 self.pointer_move(id, [x, y], viewport);
@@ -307,7 +340,7 @@ impl AppUi {
         match event {
             InputEvent::MotionEvent(motion) => match motion.action() {
                 MotionAction::Cancel => self.cancel(),
-                MotionAction::Move if self.is_drill() => {
+                MotionAction::Move if self.is_drill() || self.walking() => {
                     for p in motion.pointers() {
                         self.pointer_move(p.pointer_id(), [p.x(), p.y()], viewport);
                     }
@@ -349,7 +382,7 @@ impl AppUi {
 
     #[cfg(test)]
     fn step(&mut self) -> DrillAudio {
-        if !self.is_live_drill() {
+        if !self.active_scene() {
             return DrillAudio::default();
         }
         self.alpha = 1.;
@@ -357,6 +390,12 @@ impl AppUi {
     }
 
     fn step_batch(&mut self, remaining: u32) -> DrillAudio {
+        if self.walking() {
+            return DrillAudio {
+                footsteps: u8::from(self.ship.tick()),
+                ..DrillAudio::default()
+            };
+        }
         let input = self.controls.take_step(remaining);
         #[cfg(all(target_os = "android", feature = "device-smoke"))]
         if input.look_x != 0. || input.look_y != 0. {
@@ -511,6 +550,19 @@ impl AppUi {
     }
 
     fn frame(&mut self, landscape: bool) {
+        if self.walking() {
+            if !landscape {
+                hud::rotate_notice(&mut self.pixels);
+                return;
+            }
+            self.scene.ship_fallback(
+                &mut self.pixels,
+                self.ship.camera(),
+                company_ui::ship::Ship::links(&self.terminal),
+            );
+            self.ship.overlay(&self.terminal, &mut self.pixels);
+            return;
+        }
         if let Some(inspect) = &self.inspect {
             let dzek = self.dzek.get_or_insert_with(DzekPreview::new);
             if let Ok(model) = dzek {
@@ -540,6 +592,7 @@ impl AppUi {
         let contract = company_game::Contract::default();
         Self {
             terminal: Terminal::default(),
+            ship: Default::default(),
             paused_shift: None,
             readout: SuitReadout {
                 health: contract.player.health.clamp(0., 100.) as u8,
@@ -613,13 +666,25 @@ impl GpuWindow {
         if ww > wh {
             ui.log_view(vp);
         }
-        let live = ui.is_live_drill() && ww > wh;
+        let live = ui.active_scene() && ww > wh;
         self.egl.set_rate(if live {
             ui.terminal.settings().fps.as_hz()
         } else {
             0
         });
-        if let Some(d) = ui.drill.as_ref().filter(|_| live) {
+        if live && ui.walking() {
+            self.hud.fill([0; 4]);
+            ui.ship.overlay(&ui.terminal, &mut self.hud);
+            self.scene.ship(
+                viewport,
+                ui.ship.camera(),
+                company_ui::ship::Ship::links(&ui.terminal),
+                RgbaLayer {
+                    size: [hud::WIDTH as i32, hud::HEIGHT as i32],
+                    pixels: &self.hud,
+                },
+            )?;
+        } else if let Some(d) = ui.drill.as_ref().filter(|_| live) {
             let CameraSample { camera, weapon } = ui.sample(d);
             self.hud.fill([0; 4]);
             AppUi::battle_hud(d, &ui.controls, &mut self.hud);
@@ -753,7 +818,7 @@ pub fn run(app: AndroidApp) {
     while running {
         let active = resumed
             && focused
-            && ui.is_live_drill()
+            && ui.active_scene()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
         let deadline = if active {
             Some(
@@ -844,7 +909,7 @@ pub fn run(app: AndroidApp) {
                         ui.frame_size(),
                     )
                 });
-                let live_before = ui.is_live_drill();
+                let live_before = ui.active_scene();
                 let landscape = window.as_ref().is_some_and(|w| w.width() > w.height());
                 #[cfg(feature = "device-smoke")]
                 let before = ui.controls.presentation_flags();
@@ -885,7 +950,7 @@ pub fn run(app: AndroidApp) {
                     }
                 }
                 if matches!(status, InputStatus::Handled)
-                    && (!active || live_before != ui.is_live_drill())
+                    && (!active || live_before != ui.active_scene())
                 {
                     redraw = true;
                 }
@@ -940,7 +1005,7 @@ pub fn run(app: AndroidApp) {
         let now = Instant::now();
         let active_now = resumed
             && focused
-            && ui.is_live_drill()
+            && ui.active_scene()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
         if active && active_now {
             accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
@@ -1070,7 +1135,7 @@ fn fit(
 #[cfg(target_os = "android")]
 fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     ui.frame(window.width() > window.height());
-    if ui.is_live_drill() && window.width() > window.height() {
+    if ui.active_scene() && window.width() > window.height() {
         hud::frame_counter(&mut ui.pixels, ui.render_fps, false);
     }
     let size = ui.frame_size();
@@ -1108,7 +1173,7 @@ fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
             let [_, sy] = v.local_xy(v.left, y as f32 + 0.5);
             ((0.0..size.1 as f32).contains(&sy)).then_some(sy as usize)
         });
-        for (pixel, sx) in line.chunks_exact_mut(4).zip(xs.iter()) {
+        for (pixel, sx) in line.as_chunks_mut::<4>().0.iter_mut().zip(xs.iter()) {
             let color = source_y
                 .zip(*sx)
                 .map_or(outside, |(y, x)| ui.pixels[y * size.0 + x]);
@@ -1240,6 +1305,97 @@ mod tests {
         tap(ui, 387., 52.);
     }
 
+    fn board() -> AppUi {
+        let mut ui = AppUi::new();
+        tap(&mut ui, 105., 150.);
+        tap(&mut ui, 270., 110.);
+        assert!(ui.walking());
+        ui
+    }
+
+    fn walk_deck(ui: &mut AppUi, x: f32, y: f32, ticks: usize) {
+        edge(ui, 1, [60. + 40. * x, 158. - 40. * y], true);
+        for _ in 0..ticks {
+            ui.step();
+        }
+        edge(ui, 1, [60., 158.], false);
+    }
+
+    #[test]
+    fn walk_from_bridge_to_first_job_then_sign_at_winch() {
+        use company_game::ship::Port;
+        use company_ui::Deck;
+        let mut ui = board();
+        ui.frame(true);
+        assert!(ui.pixels.iter().all(|c| c[3] == 255));
+        tap(&mut ui, 410., 184.);
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Handover));
+        tap(&mut ui, 280., 210.);
+        tap(&mut ui, 280., 210.);
+        assert!(ui.walking() && ui.drill.is_none());
+        walk_deck(&mut ui, 0., -1., 197);
+        walk_deck(&mut ui, 1., 0., 43);
+        assert_eq!(ui.ship.walk.nearest(), Some(Port::Mess));
+        edge(&mut ui, 2, [400., 182.], true);
+        edge(&mut ui, 2, [320., 180.], false);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 400., 182.);
+        tap(&mut ui, 400., 182.);
+        assert_eq!(ui.terminal.payroll.cash, 120);
+        walk_deck(&mut ui, -1., 0., 43);
+        walk_deck(&mut ui, 0., -1., 285);
+        assert_eq!(ui.ship.walk.nearest(), Some(Port::Hatch));
+        tap(&mut ui, 390., 181.);
+        tap(&mut ui, 280., 210.);
+        assert!(ui.is_live_drill());
+        for _ in 0..3 {
+            follow_guide(&mut ui);
+        }
+        assert!(ui.walking() && ui.terminal.payroll.book.pending());
+        assert!(!ui.terminal.payroll.meal);
+        tap(&mut ui, 390., 181.);
+        assert!(ui.walking(), "no second departure before signing");
+        walk_deck(&mut ui, 0., 1., 72);
+        walk_deck(&mut ui, -1., 0., 40);
+        assert_eq!(ui.ship.walk.nearest(), Some(Port::Winch));
+        tap(&mut ui, 390., 181.);
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Manifest));
+        tap(&mut ui, 130., 160.);
+        assert_eq!(ui.terminal.payroll.cash, 360);
+        assert_eq!(ui.terminal.payroll.book.done(), 1);
+        tap(&mut ui, 53., 211.);
+        assert!(ui.walking());
+        assert_eq!(ui.terminal.payroll.cash, 360);
+    }
+
+    #[test]
+    fn walk_and_pan_cancel_together_and_radio_returns_to_the_deck() {
+        let mut ui = board();
+        let scale = viewport(&ui).scale;
+        edge(&mut ui, 1, [104., 158.], true);
+        edge(&mut ui, 2, [210., 123.], true);
+        for _ in 0..66 {
+            ui.step();
+        }
+        move_touch(&mut ui, 2, [248., 116.]);
+        assert!((ui.ship.walk.yaw - 38. * scale * 0.004).abs() < 0.001);
+        ui.cancel();
+        let pos = ui.ship.walk.position;
+        let yaw = ui.ship.walk.yaw;
+        for _ in 0..66 {
+            ui.step();
+        }
+        move_touch(&mut ui, 2, [313., 116.]);
+        assert_eq!(ui.ship.walk.position, pos);
+        assert_eq!(ui.ship.walk.yaw, yaw);
+        tap(&mut ui, 408., 180.);
+        assert!(matches!(ui.terminal.screen(), Screen::Radio(_)));
+        ui.back();
+        assert!(ui.walking());
+        assert_eq!(ui.ship.walk.position, pos);
+        ui.back();
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(company_ui::Deck::Home));
+    }
     #[test]
     fn first_order_can_be_walked_and_signed_after_restarting_at_the_tug() {
         use company_ui::Deck;

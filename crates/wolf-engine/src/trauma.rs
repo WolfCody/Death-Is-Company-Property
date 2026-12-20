@@ -35,6 +35,7 @@ pub struct Condition {
     pulse: f32,
     phase: f32,
     strained: bool,
+    fed: bool,
     kit: [u8; 3],
     action: Option<Action>,
     impact: f32,
@@ -56,6 +57,7 @@ impl Default for Condition {
             pulse: 68.,
             phase: 0.,
             strained: false,
+            fed: false,
             kit: [4, 2, 2],
             action: None,
             impact: 0.,
@@ -77,6 +79,11 @@ impl Condition {
             .ceil()
             .clamp(1., 100.) as i32
     }
+    /// A hot meal improves recovery between sprints for this body only.
+    pub fn feed(&mut self) {
+        self.fed = true;
+    }
+
     /// Single-use dock kit. Does not heal wounds or stop bleeding.
     pub fn reinforce(&mut self) {
         self.armour[0] += 18.;
@@ -217,6 +224,7 @@ impl Condition {
             (self.fractured.iter().filter(|&&v| v).count() as f32 * 10. + rate * 4.).min(65.);
         self.pain = (self.pain - dt * 0.76).max(floor);
         let recovery = (10. - self.loss(CHEST) * 5. - self.loss(CORE) * 3.) * self.blood * 0.01;
+        let recovery = if self.fed { recovery * 1.25 } else { recovery };
         self.breath = (self.breath + dt * if running { -17. } else { recovery }).clamp(0., 100.);
         if self.vitality() == 0 {
             self.cancel();

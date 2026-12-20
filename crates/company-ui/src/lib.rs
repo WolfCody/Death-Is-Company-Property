@@ -12,6 +12,7 @@ pub use radio::RadioPage;
 
 pub mod dzek_preview;
 pub mod hud;
+pub mod ship;
 pub mod test_scene;
 pub mod viewmodel;
 
@@ -34,6 +35,7 @@ pub enum Screen {
     #[default]
     Terminal,
     Bridge(Deck),
+    Walk,
     Briefing,
     Radio(RadioPage),
     Settings,
@@ -201,6 +203,8 @@ impl Viewport {
 enum Button {
     Shift,
     Page(Deck),
+    Walk,
+    Plan(Flight),
     Arm(Option<Supply>),
     Decide(Decision),
     Deploy(Flight),
@@ -244,6 +248,9 @@ pub struct Terminal {
     pub flight: Flight,
     gun: Option<Supply>,
     arm_return: Deck,
+    from_ship: bool,
+    at_hatch: bool,
+    planned: Option<Flight>,
     radio_return: Option<Deck>,
     notice: Option<&'static str>,
     link: Option<ExternalLink>,
@@ -337,18 +344,20 @@ impl Terminal {
                 Button::Language => self.radio_english = !self.radio_english,
                 Button::First | Button::Second => {
                     if let Screen::Radio(page) = self.screen {
-                        self.screen = page.choose(button == Button::First).map_or_else(
-                            || self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
-                            Screen::Radio,
-                        );
+                        self.screen = page
+                            .choose(button == Button::First)
+                            .map_or_else(|| self.after_radio(), Screen::Radio);
                     }
                 }
                 Button::Back => {
                     self.back();
                 }
-                Button::Page(_) | Button::Arm(_) | Button::Decide(_) | Button::Deploy(_) => {
-                    self.bridge_action(button)
-                }
+                Button::Walk
+                | Button::Plan(_)
+                | Button::Page(_)
+                | Button::Arm(_)
+                | Button::Decide(_)
+                | Button::Deploy(_) => self.bridge_action(button),
                 Button::Shift if !self.paused => self.open_bridge(),
                 Button::Drill | Button::Shift => {
                     self.campaign = button == Button::Shift;
@@ -366,6 +375,7 @@ impl Terminal {
                         Screen::Terminal => Screen::Briefing,
                         Screen::Briefing => Screen::Suit,
                         Screen::Suit
+                        | Screen::Walk
                         | Screen::Drill
                         | Screen::Settings
                         | Screen::Bridge(_)
@@ -381,14 +391,25 @@ impl Terminal {
         self.pressed.take().is_some()
     }
 
+    fn after_radio(&self) -> Screen {
+        match self.radio_return {
+            Some(Deck::Home) if self.from_ship => Screen::Walk,
+            Some(page) => Screen::Bridge(page),
+            None => Screen::Briefing,
+        }
+    }
     pub fn back(&mut self) -> bool {
         let changed = self.screen != Screen::Terminal || self.pressed.is_some();
         self.cancel();
         self.screen = match self.screen {
             Screen::Terminal | Screen::Briefing | Screen::Settings => Screen::Terminal,
             Screen::Bridge(page) => self.bridge_back(page),
+            Screen::Walk => {
+                self.open_bridge();
+                self.screen
+            }
             Screen::Suit => Screen::Briefing,
-            Screen::Radio(_) => self.radio_return.map_or(Screen::Briefing, Screen::Bridge),
+            Screen::Radio(_) => self.after_radio(),
             Screen::Drill => self.drill_return,
         };
         changed
@@ -414,7 +435,7 @@ impl Terminal {
         c.text(27, 11, "DIC/P  //  WOLF ENGINE", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
-            Screen::Drill | Screen::Bridge(_) => return false,
+            Screen::Walk | Screen::Drill | Screen::Bridge(_) => return false,
             Screen::Radio(page) => page.render(
                 &mut c,
                 self.radio_english,

@@ -42,9 +42,70 @@ pub struct SceneRenderer {
     depth: Vec<f32>,
     station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
+    hull: Option<crate::ship::Hull>,
 }
 
 impl SceneRenderer {
+    /// Same geometry and perspective as the GLES path on devices without EGL.
+    pub fn ship_fallback(&mut self, pixels: &mut [Color], camera: Camera, links: u8) {
+        use crate::hud::{HEIGHT, WIDTH};
+        let Some(out) = pixels.get_mut(..WIDTH * HEIGHT) else {
+            return;
+        };
+        out.fill(VOID);
+        self.depth.resize(out.len(), 0.);
+        self.depth.fill(0.);
+        let mut view = Raster::new(out, &mut self.depth, WIDTH, HEIGHT, camera);
+        for face in &self.hull.get_or_insert_with(Default::default).faces {
+            let [a, b, c, _] = face.corners;
+            let mut color = face.color;
+            match face.material {
+                10..=15 if links & (1 << (face.material - 10)) == 0 => color = [41, 57, 57],
+                0 | 5 => {
+                    let gain = if a[2] == b[2] && b[2] == c[2] {
+                        1.16
+                    } else if a[0] == b[0] && b[0] == c[0] {
+                        0.67
+                    } else {
+                        0.9
+                    };
+                    color = color.map(|v| (v as f32 * gain) as u8);
+                }
+                _ => (),
+            }
+            let tag = if face.material == 4 { 4 } else { 255 };
+            view.polygon(face.corners, [color[0], color[1], color[2], tag]);
+        }
+        // Resolve the sky only where the window survived the depth test.
+        for (i, pixel) in view.pixels.iter_mut().enumerate() {
+            if pixel[3] != 4 {
+                continue;
+            }
+            let u = ((i % WIDTH) as f32 - WIDTH as f32 * 0.5) / view.focal;
+            let v = (HEIGHT as f32 * 0.5 - (i / WIDTH) as f32) / view.focal;
+            let ray = |j: usize| view.forward[j] + u * view.right[j] + v * view.up[j];
+            let forward = ray(1).max(0.001);
+            let x = (ray(0) / forward + 0.137) / 0.169;
+            let y = (ray(2) / forward - 0.072) / 0.169;
+            let r = x * x + y * y;
+            let row = 0.974 * y - 0.226 * x;
+            let ring = r + 31.49 * row * row;
+            *pixel = if (1.53..4.82).contains(&ring) && (r > 1. || row < 0.) {
+                [182, 134, 91, 255]
+            } else if r < 1. {
+                let lit = (0.49 - x * 0.68 + y * 0.28).clamp(0.12, 1.);
+                let band = (row * 40.).sin() * 26.;
+                [
+                    ((168. + band) * lit) as u8,
+                    (152. * lit) as u8,
+                    ((164. - band) * lit) as u8,
+                    255,
+                ]
+            } else {
+                [8, 14, 26, 255]
+            };
+        }
+    }
     pub fn set_station(&mut self, missing: Option<(wolf_engine::noon::Site, u8)>) {
         self.station = missing;
     }
@@ -462,7 +523,11 @@ impl<'a> Raster<'a> {
         let color = if color[3] == 255 {
             let fog =
                 ((view.iter().map(|p| p[2]).sum::<f32>() / N as f32 - 2.) / 22.).clamp(0., 0.82);
-            std::array::from_fn(|i| (color[i] as f32 * (1. - fog) + VOID[i] as f32 * fog) as u8)
+            let mut opaque = color;
+            for i in 0..3 {
+                opaque[i] = (color[i] as f32 * (1. - fog) + VOID[i] as f32 * fog) as u8;
+            }
+            opaque
         } else {
             color
         };
