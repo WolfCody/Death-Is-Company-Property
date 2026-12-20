@@ -94,7 +94,7 @@ struct Triangle {
 static DECODED_BODY: OnceLock<Result<Box<[Triangle]>, PreviewError>> = OnceLock::new();
 
 fn cape_record(packed: &[u8]) -> bool {
-    packed.chunks_exact(10).all(|v| {
+    packed.as_chunks::<10>().0.iter().all(|v| {
         let y = i16::from_le_bytes([v[2], v[3]]);
         let z = i16::from_le_bytes([v[4], v[5]]);
         let u = u16::from_le_bytes([v[6], v[7]]);
@@ -117,7 +117,7 @@ fn decode_mesh(body: &[u8], keep_cape: bool) -> Result<Box<[Triangle]>, PreviewE
     {
         return Err(PreviewError::InvalidBody);
     }
-    let packed_mesh = body[8..].chunks_exact(TRIANGLE_BYTES);
+    let packed_mesh = body[8..].as_chunks::<TRIANGLE_BYTES>().0.iter();
     if packed_mesh
         .clone()
         .enumerate()

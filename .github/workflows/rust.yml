@@ -15,14 +15,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Format and verify
-        run: |
-          cargo fmt --all
-          cargo fmt --all -- --check
-      - name: Test
-        run: cargo test --workspace --all-targets
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check formatting, tests and Clippy
+        run: bash tools/check.sh
   android-arm64:
     runs-on: ubuntu-latest
     steps:
@@ -32,12 +26,14 @@ jobs:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35'
+          packages: 'build-tools;35.0.1 ndk;27.3.13750724 platforms;android-35'
           accept-android-sdk-licenses: true
           cmdline-tools-version: 12266719
+      - name: Select Android NDK r27d
+        run: echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
+        run: cargo install cargo-apk --version 0.10.0 --locked
       - name: Enforce Rust-only Android application sources
         run: |
           forbidden="$(find . -type f \( -name '*.java' -o -name '*.kt' -o -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradlew' \) -print -quit)"
@@ -47,19 +43,8 @@ jobs:
           fi
       - name: Build pure-Rust Android APK
         run: cargo apk build --package company-android --target aarch64-linux-android
-      - name: Verify landscape and launcher icon in the APK
-        shell: bash
-        run: |
-          apk="$(find target -type f -path '*/apk/company-android.apk' -print -quit)"
-          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
-          test -n "$apk" && test -x "$aapt"
-          "$aapt" dump xmltree "$apk" AndroidManifest.xml > /tmp/company-manifest.txt
-          # Android's enum value 6 is sensorLandscape (both landscape orientations).
-          grep -Ei 'android:screenOrientation.*0x0*6$' /tmp/company-manifest.txt
-          grep -Ei 'android:icon.*@0x[0-9a-f]+' /tmp/company-manifest.txt
-          "$aapt" dump resources "$apk" > /tmp/company-resources.txt
-          grep -F 'mipmap/ic_launcher' /tmp/company-resources.txt
-          grep -F 'drawable/dzek_launcher_art' /tmp/company-resources.txt
+      - name: Verify signature, ABI, landscape and launcher icon
+        run: bash tools/check_apk.sh "$(find target -type f -path '*/apk/company-android.apk' -print -quit)"
       - uses: actions/upload-artifact@v4
         with:
           name: death-is-company-property-arm64-debug
@@ -75,12 +60,15 @@ jobs:
           targets: x86_64-linux-android
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35 platform-tools emulator system-images;android-35;default;x86_64'
+          packages: 'build-tools;35.0.1 ndk;27.3.13750724 platforms;android-35 platform-tools emulator system-images;android-35;default;x86_64'
           accept-android-sdk-licenses: true
           cmdline-tools-version: 12266719
+      - name: Select Android NDK r27d
+        run: echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
       - name: Build native x86_64 QA APK
         run: |
-          cargo install cargo-apk --locked
+          cargo install cargo-apk --version 0.10.0 --locked
           cargo apk build --package company-android --target x86_64-linux-android --features device-smoke
       - name: Boot emulator and exercise real Android touch routing
         run: |

@@ -12,6 +12,8 @@ mod photo;
 #[cfg(any(target_os = "android", test))]
 mod preferences;
 #[cfg(any(target_os = "android", test))]
+mod storage;
+#[cfg(any(target_os = "android", test))]
 mod terminal;
 
 #[cfg(target_os = "android")]
