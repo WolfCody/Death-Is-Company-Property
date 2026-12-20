@@ -83,9 +83,15 @@ pub struct OperatorMesh {
 }
 
 impl OperatorMesh {
-    pub fn species(&self) -> Species { self.species }
-    pub fn vertices(&self) -> &[OperatorVertex] { &self.vertices }
-    pub fn triangle_count(&self) -> usize { self.vertices.len() / 3 }
+    pub fn species(&self) -> Species {
+        self.species
+    }
+    pub fn vertices(&self) -> &[OperatorVertex] {
+        &self.vertices
+    }
+    pub fn triangle_count(&self) -> usize {
+        self.vertices.len() / 3
+    }
 }
 
 struct Mesh(Vec<OperatorVertex>);
@@ -808,9 +814,7 @@ mod tests {
                     && v.normal.iter().all(|x| x.is_finite())
                     && v.color.iter().all(|x| x.is_finite())
                     && v.tail_weight.is_finite()
-                    && (0.99..=1.01).contains(
-                        &v.normal.iter().map(|x| x * x).sum::<f32>().sqrt()
-                    )
+                    && (0.99..=1.01).contains(&v.normal.iter().map(|x| x * x).sum::<f32>().sqrt())
             }));
             assert!(vertices.iter().any(|v| {
                 (v.position[2] - LENS_HEIGHT).abs() < 0.006
@@ -820,7 +824,10 @@ mod tests {
             assert!(vertices.len() <= 8192 * 3);
             assert!(vertices.iter().any(|v| v.emissive));
             assert!(shapes.insert(
-                vertices.iter().map(|v| v.position[0].to_bits()).collect::<Vec<_>>()
+                vertices
+                    .iter()
+                    .map(|v| v.position[0].to_bits())
+                    .collect::<Vec<_>>()
             ));
         }
     }

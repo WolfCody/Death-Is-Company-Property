@@ -25,13 +25,19 @@ pub fn faces() -> &'static [Face] {
     static FACES: OnceLock<Vec<Face>> = OnceLock::new();
     FACES.get_or_init(|| {
         let mesh = original::build().expect("static GuNTest map fits the mesh budget");
-        assert!(mesh.door_panels.is_empty(), "GuNTest uses static door geometry");
+        assert!(
+            mesh.door_panels.is_empty(),
+            "GuNTest uses static door geometry"
+        );
         let quads = mesh.vertices.chunks_exact(6 * STRIDE);
         assert!(quads.remainder().is_empty());
-        quads.map(|q| Face {
-            corners: [0, 1, 2, 5].map(|i| q[(i * STRIDE)..(i * STRIDE + 3)].try_into().unwrap()),
-            color: q[8..12].try_into().unwrap(),
-        }).collect()
+        quads
+            .map(|q| Face {
+                corners: [0, 1, 2, 5]
+                    .map(|i| q[(i * STRIDE)..(i * STRIDE + 3)].try_into().unwrap()),
+                color: q[8..12].try_into().unwrap(),
+            })
+            .collect()
     })
 }
 
@@ -84,7 +90,9 @@ mod tests {
         assert!(matching(|f| f.corners.iter().all(|p| (15.946..15.954).contains(&p[0]))) > 35);
         // Alternating red and cool-white paired ceiling lights.
         for color in [[0.97, 0.045, 0.018, 0.641], [0.77, 0.91, 1., 0.641]] {
-            assert!(faces.iter().any(|f| f.color == color && f.corners.iter().all(|p| p[2] > 3.1)));
+            assert!(faces
+                .iter()
+                .any(|f| f.color == color && f.corners.iter().all(|p| p[2] > 3.1)));
         }
         assert_eq!(faces.as_ptr(), super::faces().as_ptr());
     }
