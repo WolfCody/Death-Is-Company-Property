@@ -136,7 +136,10 @@ const BACK: Rect = rect(16, 181, 104, 44);
 const NEXT: Rect = rect(128, 181, 216, 44);
 const SHIFT: Rect = rect(174, 123, 170, 46);
 const DRILL: Rect = rect(135, 181, 209, 44);
-const OPEN: Rect = rect(16, 181, 328, 44);
+const GITHUB: Rect = rect(16, 181, 158, 44);
+const YOUTUBE: Rect = rect(182, 181, 162, 44);
+const LAB: Rect = rect(128, 181, 104, 44);
+const STORY: Rect = rect(240, 181, 104, 44);
 const DIRECT_DRILL: Rect = rect(16, 131, 204, 42);
 const SETTINGS: Rect = rect(228, 131, 116, 42);
 const OPTION_SFX: Rect = rect(16, 52, 328, 27);
@@ -190,6 +193,9 @@ impl Viewport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Button {
     Shift,
+    Github,
+    Youtube,
+    Story,
     Call,
     Language,
     First,
@@ -205,11 +211,26 @@ enum Button {
     Fps,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalLink {
+    Github,
+    Youtube,
+}
+impl ExternalLink {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Github => "https://github.com/WolfCody/Death-Is-Company-Property",
+            Self::Youtube => "https://youtube.com/@dzekiwolf?si=32oRe1OFjvPi2Qwr",
+        }
+    }
+}
 #[derive(Default)]
 pub struct Terminal {
     screen: Screen,
     drill_return: Screen,
     pub campaign: bool,
+    pub site: wolf_engine::noon::Site,
+    link: Option<ExternalLink>,
     pub paused: bool,
     pub cash: i64,
     pub save_error: bool,
@@ -220,6 +241,9 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn take_link(&mut self) -> Option<ExternalLink> {
+        self.link.take()
+    }
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -236,7 +260,7 @@ impl Terminal {
         let (x, y) = p?;
         let in_rect = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         match self.screen {
-            Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Drill),
+            Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Shift),
             Screen::Terminal if in_rect(SETTINGS) => Some(Button::Settings),
             Screen::Settings if in_rect(OPTION_SFX) => Some(Button::Sfx),
             Screen::Settings if in_rect(OPTION_LOOK) && (215..252).contains(&x) => {
@@ -245,7 +269,10 @@ impl Terminal {
             Screen::Settings if in_rect(OPTION_LOOK) => Some(Button::Look),
             Screen::Settings if in_rect(OPTION_BODYCAM) => Some(Button::Bodycam),
             Screen::Settings if in_rect(OPTION_FPS) => Some(Button::Fps),
-            Screen::Terminal if in_rect(OPEN) => Some(Button::Next),
+            Screen::Terminal if in_rect(GITHUB) => Some(Button::Github),
+            Screen::Terminal if in_rect(YOUTUBE) => Some(Button::Youtube),
+            Screen::Settings if in_rect(LAB) => Some(Button::Drill),
+            Screen::Settings if in_rect(STORY) => Some(Button::Story),
             Screen::Radio(_) => radio::hit(x, y),
             Screen::Briefing if in_rect(radio::CALL) => Some(Button::Call),
             Screen::Briefing if in_rect(NEXT) => Some(Button::Next),
@@ -276,6 +303,9 @@ impl Terminal {
         self.pressed = None;
         if self.hit(p) == Some(button) {
             match button {
+                Button::Github => self.link = Some(ExternalLink::Github),
+                Button::Youtube => self.link = Some(ExternalLink::Youtube),
+                Button::Story => self.screen = Screen::Briefing,
                 Button::Call => self.screen = Screen::Radio(RadioPage::Incoming),
                 Button::Language => self.radio_english = !self.radio_english,
                 Button::First | Button::Second => {
@@ -341,7 +371,7 @@ impl Terminal {
         c.fill(rect(0, 0, WIDTH, 30), PANEL);
         c.fill(rect(0, 29, WIDTH, 1), EDGE);
         c.fill(rect(16, 10, 4, 9), AMBER);
-        c.text(27, 11, "DIC/P  //  CREW TERMINAL", 1, WHITE);
+        c.text(27, 11, "DIC/P  //  WOLF ENGINE", 1, WHITE);
         c.text(294, 11, "REV 001", 1, MUTED);
         match self.screen {
             Screen::Drill => return false,
@@ -352,29 +382,50 @@ impl Terminal {
                 self.pressed.map(|(_, button)| button),
             ),
             Screen::Terminal => {
-                c.text(16, 43, "SALVAGE DIVISION", 1, TEAL);
-                c.text(16, 64, "DEATH IS", 2, WHITE);
-                c.text(16, 84, "COMPANY", 2, WHITE);
-                c.text(16, 104, "PROPERTY", 2, AMBER);
-                c.stamp();
+                c.text(16, 43, "DEATH IS", 2, WHITE);
+                c.text(16, 63, "COMPANY PROPERTY", 2, AMBER);
+                c.text(
+                    16,
+                    88,
+                    &format!(
+                        "{}  /  CASH {}  DEBT {}",
+                        self.site.name(),
+                        self.cash,
+                        data.debt
+                    ),
+                    1,
+                    TEAL,
+                );
+                if self.save_error {
+                    c.text(16, 103, "PAYROLL SAVE UNAVAILABLE", 1, RED);
+                } else if let Some(r) = &self.receipt {
+                    let msg = if r.lost {
+                        "GEAR -450 / BODY 0".to_owned()
+                    } else {
+                        format!("SOLD {} / PAID {}", r.gross, r.paid)
+                    };
+                    c.text(16, 103, &msg, 1, if r.lost { RED } else { TEAL });
+                } else {
+                    c.text(16, 103, "17 JUL 2186 / CONTRACT", 1, MUTED);
+                }
                 c.button(
                     DIRECT_DRILL,
-                    "GUNTEST  /  LAB",
+                    if self.paused {
+                        "CONTINUE  >"
+                    } else {
+                        "PLAY  >"
+                    },
                     true,
-                    self.is_pressed(Button::Drill),
+                    self.is_pressed(Button::Shift),
                 );
                 c.button(
                     SETTINGS,
-                    "SETTINGS  >",
+                    "SETTINGS",
                     false,
                     self.is_pressed(Button::Settings),
                 );
-                c.button(
-                    OPEN,
-                    "OPEN CONTRACT   >",
-                    true,
-                    self.is_pressed(Button::Next),
-                );
+                c.button(GITHUB, "GITHUB", false, self.is_pressed(Button::Github));
+                c.button(YOUTUBE, "YOUTUBE", false, self.is_pressed(Button::Youtube));
             }
             Screen::Settings => {
                 c.text(16, 38, "CREW PREFERENCES  //  TAP TO CHANGE", 1, TEAL);
@@ -399,6 +450,8 @@ impl Terminal {
                     c.option(r, key, label, self.is_pressed(button));
                 }
                 c.button(BACK, "< BACK", false, self.is_pressed(Button::Back));
+                c.button(LAB, "LAB", false, self.is_pressed(Button::Drill));
+                c.button(STORY, "STORY", false, self.is_pressed(Button::Story));
             }
             Screen::Briefing => {
                 c.text(16, 40, "CONTRACT 001    /    PT-6 HALF PAY", 1, TEAL);
@@ -566,33 +619,6 @@ impl Canvas<'_> {
         self.text(r.x + r.w - value.len() * 8 - 28, r.y + 10, value, 1, TEAL);
         self.text(r.x + r.w - 17, r.y + 10, ">", 1, AMBER);
     }
-
-    // Small diegetic ownership stamp; no art dependency.
-    fn stamp(&mut self) {
-        let r = rect(254, 54, 90, 70);
-        self.fill(r, PANEL);
-        self.outline(r, EDGE);
-        self.fill(rect(255, 55, 88, 2), AMBER);
-        self.text(266, 66, "ASSET", 1, MUTED);
-        self.text(266, 79, "OWNED", 1, AMBER);
-        for (x, w) in [
-            (266, 2),
-            (270, 4),
-            (276, 1),
-            (279, 2),
-            (284, 5),
-            (292, 2),
-            (297, 1),
-            (301, 3),
-            (306, 2),
-            (310, 5),
-            (317, 2),
-            (321, 1),
-            (325, 4),
-        ] {
-            self.fill(rect(x, 99, w, 13), MUTED);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -609,9 +635,11 @@ mod menu_tests {
         let mut t = Terminal::default();
         tap(&mut t, 70, 151);
         assert_eq!(t.screen(), Screen::Drill);
+        assert!(t.campaign);
         assert!(t.back());
         assert_eq!(t.screen(), Screen::Terminal);
-        tap(&mut t, 60, 204);
+        tap(&mut t, 285, 150);
+        tap(&mut t, 285, 204);
         tap(&mut t, 216, 204);
         assert_eq!(t.screen(), Screen::Suit);
         tap(&mut t, 216, 204);

@@ -70,7 +70,8 @@ fn build() -> Result<ViewmodelMesh, ViewmodelError> {
                 }
                 triangles.push(MeshTriangle {
                     points: tri,
-                    base_color: color.map(|v| v * 1.7),
+                    // Foreground shader applies a 3.2x gain. Preserve dark steel.
+                    base_color: color.map(|v| v * 0.45),
                     uv: None,
                     part,
                 });

@@ -1,6 +1,6 @@
 //! Contract 001. All distances refer to the live physics body.
 use super::{Drill, SPAWN};
-use wolf_engine::Vec2;
+use wolf_engine::{noon::Site, Vec2};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
@@ -39,12 +39,16 @@ pub const ITEMS: [Item; 5] = [
 pub struct Payroll {
     pub cash: i64,
     pub debt: i64,
-    sold: u8,
+    sold: [u8; 3],
+    pub site: Site,
     closed: u64,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Manifest {
     run: u64,
+    site: Site,
+    rifle: bool,
+    recovered: u8,
     missing: u8,
     bag: u8,
     returned: bool,
@@ -59,39 +63,61 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON1\n{} {} {} {}\n",
-            self.cash, self.debt, self.sold, self.closed
+            "NOON2\n{} {} {} {} {} {} {}\n",
+            self.cash,
+            self.debt,
+            self.sold[0],
+            self.sold[1],
+            self.sold[2],
+            self.closed,
+            self.site.index()
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
-        let mut fields = raw.split_whitespace();
-        if fields.next()? != "NOON1" {
-            return None;
-        }
-        let record = Self {
-            cash: fields.next()?.parse().ok()?,
-            debt: fields.next()?.parse().ok()?,
-            sold: fields.next()?.parse().ok()?,
-            closed: fields.next()?.parse().ok()?,
+        let mut f = raw.split_whitespace();
+        let version = f.next()?;
+        let cash = f.next()?.parse().ok()?;
+        let debt = f.next()?.parse().ok()?;
+        let sold0 = f.next()?.parse().ok()?;
+        let (sold, closed, site) = match version {
+            "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
+            "NOON2" => (
+                [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
+                f.next()?.parse().ok()?,
+                *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
+            ),
+            _ => return None,
         };
-        (record.cash >= 0
-            && record.debt >= 0
-            && record.sold < 32
-            && record.closed < u64::MAX
-            && fields.next().is_none())
-        .then_some(record)
+        (cash >= 0
+            && debt >= 0
+            && sold.iter().all(|&v| v < 32)
+            && closed < u64::MAX
+            && f.next().is_none())
+        .then_some(Self {
+            cash,
+            debt,
+            sold,
+            closed,
+            site,
+        })
     }
     pub fn launch(&self) -> Drill {
+        self.launch_site(Site::Noon)
+    }
+    pub fn launch_site(&self, site: Site) -> Drill {
         let mut d = Drill {
             shift: Some(Manifest {
                 run: self.closed + 1,
-                missing: self.sold,
+                site,
+                missing: self.sold[site.index()],
+                rifle: false,
+                recovered: 0,
                 bag: 0,
                 returned: false,
             }),
             ..Default::default()
         };
-        for (i, &wall) in wolf_engine::noon::collision_grid().iter().enumerate() {
+        for (i, &wall) in site.grid().iter().enumerate() {
             d.arena.set(
                 i % super::WIDTH,
                 i / super::WIDTH,
@@ -102,7 +128,7 @@ impl Payroll {
                 },
             );
         }
-        d.squad.station = true;
+        d.squad.configure_station(site);
         d.weapon = wolf_engine::guntest_weapon::WeaponState::new(
             wolf_engine::guntest_weapon::MAKAROV_GAMEPLAY_PROFILE,
             8,
@@ -122,7 +148,8 @@ impl Payroll {
             self.debt = self.debt.saturating_add(450);
             0
         } else {
-            self.sold |= m.bag;
+            self.sold[m.site.index()] |= m.bag;
+            self.site = m.site.next();
             d.cargo()
         };
         let paid = self.debt.min(gross);
@@ -135,8 +162,15 @@ impl Payroll {
 pub enum Action {
     Take(usize),
     Dock,
+    Recover(usize),
 }
 impl Drill {
+    pub fn site(&self) -> Option<Site> {
+        self.shift.as_ref().map(|m| m.site)
+    }
+    pub fn pistol(&self) -> bool {
+        self.shift.as_ref().is_some_and(|m| !m.rifle)
+    }
     pub fn station(&self) -> Option<(Vec2, u8)> {
         self.shift
             .as_ref()
@@ -149,7 +183,8 @@ impl Drill {
                 .enumerate()
                 .filter(|(i, _)| m.bag & (1 << i) != 0)
                 .map(|(_, v)| v.price)
-                .sum()
+                .sum::<i64>()
+                + i64::from(m.recovered.count_ones()) * 180
         })
     }
     pub fn action(&self) -> Option<Action> {
@@ -161,17 +196,45 @@ impl Drill {
         if near(SPAWN) {
             return Some(Action::Dock);
         }
-        ITEMS
-            .iter()
+        let site = self.site()?;
+        site.loot()
+            .into_iter()
             .enumerate()
-            .find(|(i, v)| missing & (1 << i) == 0 && near(v.pos))
+            .find(|(i, v)| missing & (1 << i) == 0 && near(*v))
             .map(|(i, _)| Action::Take(i))
+            .or_else(|| {
+                self.squad
+                    .team
+                    .iter()
+                    .enumerate()
+                    .find(|(_, a)| a.health == 0 && a.down > 0.9 && !a.looted && near(a.pos))
+                    .map(|(i, _)| Action::Recover(i))
+            })
     }
     pub fn interact(&mut self) {
         if let (Some(a), Some(m)) = (self.action(), self.shift.as_mut()) {
             match a {
                 Action::Dock => m.returned = true,
                 Action::Take(i) => m.bag |= 1 << i,
+                Action::Recover(i) => {
+                    let a = &mut self.squad.team[i];
+                    a.looted = true;
+                    m.recovered |= 1 << i;
+                    let ammo = a.magazine();
+                    if !m.rifle {
+                        m.rifle = true;
+                        self.weapon = wolf_engine::guntest_weapon::WeaponState::new(
+                            wolf_engine::guntest_weapon::AK102_GAMEPLAY_PROFILE,
+                            ammo,
+                            30,
+                        )
+                        .expect("valid recovered rifle");
+                        self.weapon_frame = Default::default();
+                        self.visual_bolt_left = 0.;
+                    } else {
+                        self.weapon.add_reserve(ammo + 30);
+                    }
+                }
             }
         }
     }
@@ -195,6 +258,7 @@ mod tests {
             );
         }
         assert_eq!(d.ammo(), (7, 24), "one press, one shot");
+        assert!(d.smoke().all(|p| p.age <= 0.72));
         d.player.position = ITEMS[0].pos;
         d.interact();
         d.player.position = SPAWN;
@@ -203,6 +267,47 @@ mod tests {
         assert_eq!(Payroll::decode(&pay.encode()), Some(pay));
         assert!(Payroll::decode("NOON1 -1 0 0 0").is_none());
         assert!(Payroll::decode("NOON1 1 0 32 0").is_none());
+        let old = Payroll::decode("NOON1 80 0 1 1").unwrap();
+        assert_eq!(old.cash, 80);
+        assert_eq!(old.sold, [1, 0, 0]);
+    }
+    #[test]
+    fn muzzle_smoke_expires_and_is_bounded() {
+        let mut d = Payroll::default().launch();
+        d.step(
+            super::super::DrillInput {
+                fire: true,
+                ..Default::default()
+            },
+            1. / 120.,
+        );
+        assert!(d.smoke().count() > 0);
+        for _ in 0..100 {
+            d.step(Default::default(), 1. / 120.);
+        }
+        assert_eq!(d.smoke().count(), 0);
+    }
+    #[test]
+    fn site_rotation_and_rifle_recovery_are_authoritative() {
+        let mut pay = Payroll::default();
+        let mut d = pay.launch_site(Site::Cargo);
+        let pos = d.squad.team[0].pos;
+        d.squad.team[0].health = 0;
+        d.squad.team[0].down = 1.;
+        d.player.position = pos;
+        assert_eq!(d.action(), Some(Action::Recover(0)));
+        d.interact();
+        assert!(!d.pistol());
+        assert!(d.squad.team[0].looted);
+        assert_eq!(d.cargo(), 180);
+        assert_eq!(d.ammo(), (30, 30));
+        d.interact();
+        assert_eq!(d.cargo(), 180);
+        d.player.position = SPAWN;
+        d.interact();
+        assert_eq!(pay.settle(&d).unwrap().gross, 180);
+        assert_eq!(pay.site, Site::Repair);
+        assert!(pay.launch_site(pay.site).pistol());
     }
     #[test]
     fn payroll_is_once_only_and_the_lab_cannot_collect() {

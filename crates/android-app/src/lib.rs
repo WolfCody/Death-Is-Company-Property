@@ -2,6 +2,8 @@
 #[cfg(target_os = "android")]
 mod egl_window;
 #[cfg(target_os = "android")]
+mod external_link;
+#[cfg(target_os = "android")]
 mod guntest_gpu;
 #[cfg(any(target_os = "android", test))]
 mod payroll_save;

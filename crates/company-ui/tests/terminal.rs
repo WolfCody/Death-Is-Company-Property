@@ -10,25 +10,19 @@ fn touch_flow_ignores_other_fingers_and_canceled_releases() {
     assert!(!ui.touch_up(8, Some((30, 200))));
     assert!(ui.touch_up(5, None));
     assert_eq!(ui.screen(), Screen::Terminal);
-    assert!(ui.touch_down(1, Some((16, 181))));
-    assert!(ui.touch_up(1, Some((343, 224))));
-    assert_eq!(ui.screen(), Screen::Briefing);
-    assert!(ui.touch_down(1, Some((200, 200))));
-    assert!(ui.cancel());
-    assert!(!ui.touch_up(1, Some((200, 200))));
-    assert_eq!(ui.screen(), Screen::Briefing);
-    assert!(ui.touch_down(1, Some((200, 200))));
-    assert!(ui.touch_up(1, Some((200, 200))));
-    assert_eq!(ui.screen(), Screen::Suit);
-    assert!(ui.touch_down(1, Some((225, 201))));
-    assert!(ui.touch_up(1, Some((225, 201))));
+    assert!(ui.touch_down(1, Some((30, 150))));
+    assert!(ui.touch_up(1, Some((30, 150))));
     assert_eq!(ui.screen(), Screen::Drill);
+    assert!(ui.campaign);
     assert!(ui.back());
-    assert_eq!(ui.screen(), Screen::Suit);
-    assert!(ui.back());
-    assert!(ui.touch_down(1, Some((30, 202))));
-    assert!(ui.touch_up(1, Some((30, 202))));
     assert_eq!(ui.screen(), Screen::Terminal);
+    // Both creator links only activate on a matching release.
+    assert!(ui.touch_down(1, Some((30, 200))));
+    assert!(ui.touch_up(1, Some((30, 200))));
+    assert_eq!(ui.take_link(), Some(company_ui::ExternalLink::Github));
+    assert!(ui.touch_down(1, Some((250, 200))));
+    assert!(ui.touch_up(1, Some((250, 200))));
+    assert_eq!(ui.take_link(), Some(company_ui::ExternalLink::Youtube));
     assert!(!ui.back());
 }
 
@@ -48,7 +42,7 @@ fn safe_viewport_maps_touch_in_landscape_and_portrait() {
 #[test]
 fn health_bar_reflects_the_readout_and_bounds() {
     let mut ui = Terminal::default();
-    for point in [Some((20, 200)), Some((150, 200))] {
+    for point in [Some((285, 150)), Some((285, 200)), Some((150, 200))] {
         assert!(ui.touch_down(1, point));
         assert!(ui.touch_up(1, point));
     }

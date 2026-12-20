@@ -27,12 +27,14 @@ pub struct RgbaLayer<'a> {
 pub struct ArenaFrame<'a> {
     /// EGL window rectangle in bottom-left coordinates.
     pub viewport: [i32; 4],
-    pub station: Option<u8>,
+    pub station: Option<(wolf_engine::noon::Site, u8)>,
+    pub pistol: bool,
     pub internal: [i32; 2],
     pub camera: Camera,
     pub lighting: ArenaLighting,
     pub fighters: &'a [EnemyPose],
     pub traces: &'a [Trace],
+    pub smoke: &'a [company_game::drill::Smoke],
     pub time: f32,
     pub bodycam: bool,
     pub foreground: company_ui::viewmodel::Pose,
@@ -44,7 +46,7 @@ pub struct ArenaFrame<'a> {
 pub struct ArenaGpu {
     rifle: rifle::Rifle,
     pistol: rifle::Rifle,
-    station: bool,
+    station: Option<wolf_engine::noon::Site>,
     programs: [gl::Id; 3],
     vao: [gl::Id; 3],
     vbo: [gl::Id; 2],
@@ -55,6 +57,7 @@ pub struct ArenaGpu {
     overlay_size: [[i32; 2]; 2],
     static_vertices: i32,
     dynamic: Vec<Vertex>,
+    smoke: Vec<Vertex>,
     world_uniforms: [i32; 7],
     post_uniforms: [i32; 5],
     max_size: i32,
@@ -77,12 +80,8 @@ fn push(buffer: &mut Vec<Vertex>, points: [V3; 3], color: [f32; 4]) {
     }
 }
 
-fn fixed_vertices(station: bool) -> Vec<Vertex> {
-    let faces = if station {
-        wolf_engine::noon::faces()
-    } else {
-        guntest_map::faces()
-    };
+fn fixed_vertices(station: Option<wolf_engine::noon::Site>) -> Vec<Vertex> {
+    let faces = station.map_or_else(guntest_map::faces, |site| site.faces());
     let mut buffer = Vec::with_capacity(faces.len() * 6);
     for face in faces {
         let [a, b, c, d] = face.corners;
@@ -119,7 +118,10 @@ fn dynamic_vertices(
         }
         fighter_triangles(id, pose, |p, c| {
             let [r, g, b, _] = c.map(|v| v as f32 / 255.);
-            let a = if c == [251, 72, 40, 255] || c == [255, 191, 102, 255] {
+            let a = if c == [251, 72, 40, 255]
+                || c == [255, 191, 102, 255]
+                || c == [145, 195, 255, 255]
+            {
                 0.641
             } else {
                 0.646
@@ -346,7 +348,7 @@ impl ArenaGpu {
         for texture in this.textures {
             config_texture(texture);
         }
-        let fixed = fixed_vertices(false);
+        let fixed = fixed_vertices(None);
         this.static_vertices = fixed.len() as i32;
         bind_attributes(this.vao[0], this.vbo[0]);
         upload(&fixed, gl::STATIC);
@@ -475,19 +477,21 @@ impl ArenaGpu {
         let ArenaFrame {
             viewport,
             station,
+            pistol,
             internal: [w, h],
             camera,
             lighting,
             fighters,
             traces,
+            smoke,
             time,
             bodycam,
             optics,
             foreground,
             hud,
         } = frame;
-        if self.station != station.is_some() {
-            self.station = station.is_some();
+        if self.station != station.map(|(site, _)| site) {
+            self.station = station.map(|(site, _)| site);
             let fixed = fixed_vertices(self.station);
             self.static_vertices = fixed.len() as i32;
             bind_attributes(self.vao[0], self.vbo[0]);
@@ -498,8 +502,8 @@ impl ArenaGpu {
         let fy = 1.376_381_9;
         let scale = [fy * h as f32 / w as f32, fy];
         dynamic_vertices(&mut self.dynamic, fighters, traces, view, scale);
-        if let Some(missing) = station {
-            for f in wolf_engine::noon::loot_faces(missing) {
+        if let Some((site, missing)) = station {
+            for f in site.loot_faces(missing) {
                 let [a, b, c, d] = f.corners;
                 push(&mut self.dynamic, [a, b, c], f.color);
                 push(&mut self.dynamic, [a, c, d], f.color);
@@ -525,7 +529,7 @@ impl ArenaGpu {
             gl::glUniform1f(self.world_uniforms[6], lighting.muzzle_flash.clamp(0., 1.));
             // The donor's opaque static quads are authored CCW; cull their
             // backfaces to avoid running the cement shader on hidden faces.
-            if !self.station {
+            if self.station.is_none() {
                 gl::glEnable(gl::CULL);
             }
             gl::glBindVertexArray(self.vao[0]);
@@ -538,7 +542,27 @@ impl ArenaGpu {
                 gl::glDrawArrays(gl::TRI, 0, self.dynamic.len() as i32);
             }
         }
-        if self.station {
+        if !smoke.is_empty() {
+            self.smoke.clear();
+            for &puff in smoke {
+                company_ui::test_scene::smoke_triangles(puff, camera, |p, c| {
+                    let [r, g, b, a] = c.map(|x| f32::from(x) / 255.);
+                    push(&mut self.smoke, p, [r, g, b, a]);
+                });
+            }
+            unsafe {
+                gl::glDepthMask(0);
+                gl::glEnable(gl::BLEND);
+                gl::glBlendFunc(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+                gl::glBindVertexArray(self.vao[1]);
+                gl::glBindBuffer(gl::ARRAY, self.vbo[1]);
+                upload(&self.smoke, gl::STREAM);
+                gl::glDrawArrays(gl::TRI, 0, self.smoke.len() as i32);
+                gl::glDisable(gl::BLEND);
+                gl::glDepthMask(1);
+            }
+        }
+        if pistol {
             self.pistol.draw(foreground, view, scale);
         } else {
             self.rifle.draw(foreground, view, scale);

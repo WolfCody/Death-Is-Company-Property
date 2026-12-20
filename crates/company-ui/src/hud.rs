@@ -548,6 +548,7 @@ fn overlay_live(pixels: &mut [Color], controls: &Controls, data: Readout, report
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Report {
+    pub salvage: bool,
     pub reports: u32,
     pub complete: bool,
     pub failed: bool,
@@ -634,7 +635,7 @@ pub fn overlay_trauma(
             Some(("WOUNDED / MED", RED))
         } else if monitor[3] > 0.5 {
             Some(("WINDED / WALK", AMBER))
-        } else if report.seconds < 5. {
+        } else if !report.salvage && report.seconds < 5. {
             Some(("CLEAR THE SECTOR", TEAL))
         } else {
             None
@@ -925,8 +926,8 @@ pub fn station_overlay(
         shift::{Action, ITEMS},
         SPAWN,
     };
-    use wolf_engine::{guntest_map::WIDTH as W, noon::collision_grid};
-    let Some((pos, missing)) = drill.station() else {
+    use wolf_engine::guntest_map::WIDTH as W;
+    let (Some((pos, missing)), Some(site)) = (drill.station(), drill.site()) else {
         return;
     };
     if controls.med_open || pixels.len() < WIDTH * HEIGHT {
@@ -936,12 +937,13 @@ pub fn station_overlay(
     let panel = [12, 22, 26, 255];
     p.fill(MODEL, panel);
     p.fill(super::rect(184, 19, 47, 9), panel);
-    p.text(185, 20, "PM", TEAL);
+    p.text(185, 20, if drill.pistol() { "PM" } else { "WF516" }, TEAL);
     let (key, line, color) = if drill.health() == 0 {
         ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
     } else {
         match drill.action() {
             Some(Action::Dock) => ("DOCK", format!("RETURN / {} CR", drill.cargo()), TEAL),
+            Some(Action::Recover(_)) => ("TAKE", "WF516 / RECOVER".to_owned(), TEAL),
             Some(Action::Take(i)) => (
                 "TAKE",
                 format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
@@ -956,8 +958,9 @@ pub fn station_overlay(
     p.text(MODEL.x + 7, MODEL.y + 9, key, color);
     p.fill(super::rect(150, 176, 180, 11), panel);
     p.text(240 - line.len() * 4, 178, &line, color);
-    p.fill(super::rect(106, 56, 56, 54), panel);
-    for (i, &wall) in collision_grid().iter().enumerate() {
+    p.fill(super::rect(106, 56, 64, 66), panel);
+    p.text(108, 112, site.name(), TEAL);
+    for (i, &wall) in site.grid().iter().enumerate() {
         if wall {
             p.fill(super::rect(107 + i % W * 2, 57 + i / W * 2, 2, 2), MUTED);
         }
@@ -966,11 +969,15 @@ pub fn station_overlay(
         super::rect(106 + (2. * v.x) as usize, 56 + (2. * v.y) as usize, 3, 3)
     };
     p.fill(dot(SPAWN), TEAL);
-    for (i, v) in ITEMS.iter().enumerate() {
+    for (i, v) in site.loot().into_iter().enumerate() {
         if missing & (1 << i) == 0 {
-            p.fill(dot(v.pos), AMBER);
+            p.fill(dot(v), AMBER);
         }
     }
+    for a in drill.enemy_frames().filter(|a| a.health == 0 && !a.looted) {
+        p.fill(dot(a.pos), [145, 195, 255, 255]);
+    }
+
     let (s, c) = drill.view().yaw.sin_cos();
     let marker = dot(pos);
     p.fill(marker, WHITE);

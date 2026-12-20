@@ -40,12 +40,12 @@ pub use guntest_trace::Trace;
 #[derive(Default)]
 pub struct SceneRenderer {
     depth: Vec<f32>,
-    station: Option<u8>,
+    station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
 }
 
 impl SceneRenderer {
-    pub fn set_station(&mut self, missing: Option<u8>) {
+    pub fn set_station(&mut self, missing: Option<(wolf_engine::noon::Site, u8)>) {
         self.station = missing;
     }
 
@@ -104,7 +104,9 @@ impl SceneRenderer {
         self.render_with(pixels, width, height, camera, lighting, |view| {
             for (id, pose) in fighters.into_iter().take(4).enumerate() {
                 guntest_rig::emit(id, pose, true, |p, mut color| {
-                    let tagged = color == [251, 72, 40, 255] || color == [255, 191, 102, 255];
+                    let tagged = color == [251, 72, 40, 255]
+                        || color == [255, 191, 102, 255]
+                        || color == [145, 195, 255, 255];
                     color[3] = guntest_light::material(
                         guntest_light::normal(p),
                         if tagged { 0.641 } else { 0.646 },
@@ -162,15 +164,13 @@ impl SceneRenderer {
         self.depth.fill(0.);
         let mut view = Raster::new(pixels, &mut self.depth, width, height, camera);
 
-        let faces = if self.station.is_some() {
-            wolf_engine::noon::faces()
-        } else {
-            guntest_map::faces()
-        };
+        let faces = self
+            .station
+            .map_or_else(guntest_map::faces, |(site, _)| site.faces());
         let loot = self
             .station
             .into_iter()
-            .flat_map(wolf_engine::noon::loot_faces);
+            .flat_map(|(site, missing)| site.loot_faces(missing));
         for face in faces.iter().chain(loot) {
             let [r, g, b, material] = face.color;
             let [a, b0, c, d] = face.corners;
@@ -223,6 +223,23 @@ impl SceneRenderer {
             );
         }
     }
+    pub fn smoke(
+        &mut self,
+        pixels: &mut [Color],
+        width: usize,
+        height: usize,
+        camera: Camera,
+        puffs: impl IntoIterator<Item = company_game::drill::Smoke>,
+    ) {
+        if width.checked_mul(height) != Some(self.depth.len()) || pixels.len() < self.depth.len() {
+            return;
+        }
+        let mut raster = Raster::new(pixels, &mut self.depth, width, height, camera);
+        raster.blend = true;
+        for puff in puffs {
+            smoke_triangles(puff, camera, |p, c| raster.polygon(p, c));
+        }
+    }
     /// Add visible, depth-tested feedback to the frame that was just rendered.
     pub fn traces(
         &mut self,
@@ -248,6 +265,51 @@ impl SceneRenderer {
     }
 }
 
+/// Low-cost billboard puff with feathered concentric layers. Alpha is
+/// independent of the material tags used by opaque geometry.
+pub fn smoke_triangles(
+    puff: company_game::drill::Smoke,
+    camera: Camera,
+    mut emit: impl FnMut([V3; 3], Color),
+) {
+    let age = (puff.age / 0.72).clamp(0., 1.);
+    let (sy, cy) = camera.yaw.sin_cos();
+    let (sp, cp) = camera.pitch.sin_cos();
+    let right = [cy, -sy, 0.];
+    let up = [-sp * sy, -sp * cy, cp];
+    let mut center = puff.center;
+    center[2] += age * if puff.dust { 0.15 } else { 0.27 };
+    let size = if puff.dust {
+        0.09 + 0.25 * age
+    } else {
+        0.085 + 0.34 * age
+    };
+    let alpha = (50. * (1. - age).powi(2)).round() as u8;
+    if alpha < 2 {
+        return;
+    }
+    let point = |i: usize, r: f32| {
+        let a = i as f32 * std::f32::consts::TAU / 10. + age * 0.7;
+        std::array::from_fn(|k| center[k] + size * r * (right[k] * a.cos() + up[k] * a.sin()))
+    };
+    let rgb = if puff.dust {
+        [154, 133, 110]
+    } else {
+        [138, 151, 153]
+    };
+    let inner = [rgb[0], rgb[1], rgb[2], alpha];
+    let outer = [rgb[0], rgb[1], rgb[2], alpha / 3];
+    for i in 0..10 {
+        let a = point(i, 0.52);
+        let b = point(i + 1, 0.52);
+        let c = point(i, 1.);
+        let d = point(i + 1, 1.);
+        emit([center, a, b], inner);
+        emit([a, c, d], outer);
+        emit([a, d, b], outer);
+    }
+}
+
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -262,6 +324,7 @@ struct Raster<'a> {
     right: V3,
     up: V3,
     forward: V3,
+    blend: bool,
 }
 
 impl<'a> Raster<'a> {
@@ -287,6 +350,7 @@ impl<'a> Raster<'a> {
             right: std::array::from_fn(|i| r[i] * cr - u[i] * sr),
             up: std::array::from_fn(|i| u[i] * cr + r[i] * sr),
             forward: [cp * sy, cp * cy, sp],
+            blend: false,
         }
     }
 
@@ -440,8 +504,16 @@ impl<'a> Raster<'a> {
                     let d = (e0 * a[2] + e1 * b[2] + e2 * c[2]) * scale;
                     let idx = row + x;
                     if d > self.depth[idx] {
-                        self.depth[idx] = d;
-                        self.pixels[idx] = color;
+                        if self.blend {
+                            let a = u16::from(color[3]);
+                            for (out, &v) in self.pixels[idx][..3].iter_mut().zip(&color[..3]) {
+                                *out =
+                                    ((u16::from(*out) * (255 - a) + u16::from(v) * a) / 255) as u8;
+                            }
+                        } else {
+                            self.depth[idx] = d;
+                            self.pixels[idx] = color;
+                        }
                     }
                 }
                 e0 += dx[0];
@@ -521,6 +593,8 @@ mod tests {
             reload: 0.,
             plates: [20., 32.],
             down: 0.,
+            expedition: false,
+            looted: false,
         };
         render.render_fighters(&mut pixels, 160, 96, cam, [pose]);
         assert_eq!(pixels, no_fighters);
