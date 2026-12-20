@@ -2,6 +2,7 @@
 //! Four-finger mobile controls for the isolated game drill. Original Company
 //! terminal colors; no Dungeon or Shattered UI assets.
 use super::{Color, Rect, AMBER, EDGE, MUTED, RED, TEAL, WHITE};
+use company_game::drill::shift::{Supply, ARMS};
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 
 pub const WIDTH: usize = 480;
@@ -37,6 +38,7 @@ const PAD: [f32; 2] = [61.0, 162.0];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Role {
+    Supply(Supply),
     Move,
     Look,
     Left,
@@ -81,6 +83,7 @@ pub struct Input {
 
 #[derive(Default)]
 pub struct Controls {
+    order: Option<Supply>,
     fingers: [Option<Touch>; 7],
     look: [f32; 2],
     look_scale: Option<f32>,
@@ -108,8 +111,20 @@ fn hit(rect: Rect, [x, y]: [f32; 2]) -> bool {
         && y >= rect.y as f32
         && y < (rect.y + rect.h) as f32
 }
+fn supply_slot(item: Supply) -> Rect {
+    super::rect(130 + item as usize * 64, 150, 61, 25)
+}
 impl Controls {
+    pub fn take_order(&mut self) -> Option<Supply> {
+        self.order.take()
+    }
+    pub fn dock_down(&mut self, id: i32, point: [f32; 2]) {
+        self.press(id, point, true);
+    }
     pub fn down(&mut self, id: i32, point: [f32; 2]) {
+        self.press(id, point, false);
+    }
+    fn press(&mut self, id: i32, point: [f32; 2], dock: bool) {
         if self.med_open {
             if point.iter().all(|v| v.is_finite()) && self.med_touch.is_none() {
                 self.med_touch = Some((id, point));
@@ -119,7 +134,12 @@ impl Controls {
         if self.fingers.iter().flatten().any(|t| t.id == id) {
             return;
         }
-        let role = if hit(LEFT, point) {
+        let role = if let Some(item) = Supply::ALL
+            .into_iter()
+            .find(|&item| dock && !self.treating && hit(supply_slot(item), point))
+        {
+            Role::Supply(item)
+        } else if hit(LEFT, point) {
             Role::Left
         } else if hit(RIGHT, point) {
             Role::Right
@@ -237,6 +257,11 @@ impl Controls {
             .find(|f| f.is_some_and(|t| t.id == id))
         {
             if let Some(t) = slot.take() {
+                if let Role::Supply(item) = t.role {
+                    if hit(supply_slot(item), point) {
+                        self.order = Some(item);
+                    }
+                }
                 if t.role == Role::Ads && hit(ADS, point) {
                     self.ads = !self.ads;
                 }
@@ -937,13 +962,13 @@ pub fn station_overlay(
     let panel = [12, 22, 26, 255];
     p.fill(MODEL, panel);
     p.fill(super::rect(184, 19, 47, 9), panel);
-    p.text(185, 20, if drill.pistol() { "PM" } else { "WF516" }, TEAL);
+    p.text(185, 20, drill.weapon_name(), TEAL);
     let (key, line, color) = if drill.health() == 0 {
         ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
     } else {
         match drill.action() {
             Some(Action::Dock) => ("DOCK", format!("RETURN / {} CR", drill.cargo()), TEAL),
-            Some(Action::Recover(_)) => ("TAKE", "WF516 / RECOVER".to_owned(), TEAL),
+            Some(Action::Recover(i)) => ("TAKE", format!("{} / RECOVER", ARMS[i].0), TEAL),
             Some(Action::Take(i)) => (
                 "TAKE",
                 format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
@@ -955,6 +980,36 @@ pub fn station_overlay(
             None => ("----", format!("BAG {} / FIND AMBER", drill.cargo()), MUTED),
         }
     };
+    if let Some(balance) = drill.dock_balance().filter(|_| !controls.treating) {
+        p.fill(super::rect(130, 138, 189, 11), panel);
+        p.text(
+            133,
+            140,
+            &format!("BUY / {} CR", balance.min(99999999)),
+            WHITE,
+        );
+        for item in Supply::ALL {
+            let r = supply_slot(item);
+            let (name, price) = item.offer();
+            let done = drill.supplied(item);
+            let color = if done {
+                TEAL
+            } else if balance >= price {
+                AMBER
+            } else {
+                MUTED
+            };
+            p.fill(r, panel);
+            p.fill(super::rect(r.x, r.y, r.w, 1), color);
+            p.text(r.x + 6, r.y + 4, name, WHITE);
+            let cost = if done {
+                "ISSUED".to_owned()
+            } else {
+                format!("{price} CR")
+            };
+            p.text(r.x + 6, r.y + 15, &cost, color);
+        }
+    }
     p.text(MODEL.x + 7, MODEL.y + 9, key, color);
     p.fill(super::rect(150, 176, 180, 11), panel);
     p.text(240 - line.len() * 4, 178, &line, color);

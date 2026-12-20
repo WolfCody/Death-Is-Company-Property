@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Isolated live-fire lab. Only observations, never hidden player coordinates,
 //! survive a decision tick. Movement and fire still use the live collision grid.
+use crate::drill::shift::ARMS;
 use crate::drill_navigation::find_navigation_path;
+
 use wolf_engine::{guntest_map, noon::Site, trauma::Condition, Vec2};
 
 /// Collision adapter for the donor's flat GuNTest level (no stairs).
@@ -333,7 +335,7 @@ impl Squad {
             a.pos = site.guards()[i];
             a.goal = a.pos;
             a.waypoint = a.pos;
-            a.mag = 30;
+            a.mag = ARMS[i].1.magazine_capacity as u8;
             let (health, plates) = match i {
                 0 => (72, [19., 32.]),
                 1 => (48, [4., 12.]),
@@ -411,7 +413,11 @@ impl Squad {
                 if a.reload > 0. {
                     a.reload = (a.reload - dt).max(0.);
                     if a.reload == 0. {
-                        a.mag = if hard { 30 } else { 12 };
+                        a.mag = if hard {
+                            ARMS[i].1.magazine_capacity as u8
+                        } else {
+                            12
+                        };
                     }
                 }
                 a.seen = (a.seen - dt).max(0.);
@@ -593,14 +599,17 @@ impl Squad {
                             } else {
                                 1
                             };
-                            self.patient
-                                .wound(part, 16. + a.dice() * 8., FIRST + i as u64);
+                            self.patient.wound(
+                                part,
+                                (if hard { ARMS[i].2 as f32 - 2. } else { 16. }) + a.dice() * 8.,
+                                FIRST + i as u64,
+                            );
                         }
                         a.burst -= 1;
                         a.mag -= 1;
                         a.cooldown = if a.burst > 0 {
                             if hard {
-                                0.105
+                                60. / ARMS[i].1.rounds_per_minute as f32
                             } else {
                                 0.119
                             }
@@ -608,7 +617,7 @@ impl Squad {
                             0.72 + a.dice() * 0.52
                         };
                         if a.mag == 0 {
-                            a.reload = if hard { 2.1 } else { 2.45 };
+                            a.reload = if hard { ARMS[i].1.reload_seconds } else { 2.45 };
                             a.burst = 0;
                             a.think = 0.;
                         }
