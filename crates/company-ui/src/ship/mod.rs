@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PT-6. One view of the campaign log, wallet, radio and work orders.
 mod geometry;
+mod port;
 use super::{
     hud::{self, Paint},
     rect, Deck, Flight, RadioPage, Rect, Screen, Terminal, AMBER, BLACK, MUTED, RED, TEAL, WHITE,
@@ -20,6 +21,8 @@ const STICK: [f32; 2] = [60., 158.];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Exit,
+    Enter,
+    Dispatch,
     Page(Deck),
     Meal,
     Call,
@@ -51,10 +54,26 @@ impl Ship {
             mask | (u8::from(t.payroll.book.kept(*number)) << i)
         })
     }
-    fn keys(&self, t: &Terminal) -> [Option<Key>; 3] {
+    pub fn sync(&mut self, screen: Screen) {
+        match screen {
+            Screen::Dock if !self.walk.is_dock() => {
+                self.cancel();
+                self.walk = Walk::dock();
+            }
+            Screen::Walk if self.walk.is_dock() => {
+                self.cancel();
+                self.walk = Walk::default();
+            }
+            _ => (),
+        }
+    }
+    fn keys(&self, t: &Terminal) -> [Option<Key>; 4] {
         use Action::*;
         use Port::*;
-        let mut keys = [Some(Key(EXIT, Exit, "< РУБКА")), None, None];
+        if self.walk.is_dock() {
+            return self.dock_keys(t);
+        }
+        let mut keys = [Some(Key(EXIT, Exit, "< В ДОК")), None, None, None];
         let book = &t.payroll.book;
         let port = self.walk.nearest();
         if book.pending() {
@@ -186,12 +205,30 @@ impl Ship {
         t.notice = None;
         t.at_hatch = port == Some(Port::Hatch);
         match k.1 {
-            Action::Exit => t.open_bridge(),
+            Action::Exit => {
+                t.back();
+            }
+            Action::Enter => {
+                t.from_ship = true;
+                t.counter = None;
+                t.screen = Screen::Walk;
+            }
+            Action::Dispatch => {
+                t.counter = None;
+                t.open_bridge();
+            }
+
             Action::Page(page) => {
+                if self.walk.is_dock() {
+                    t.counter = Some(page);
+                }
                 t.arm_return = Deck::Home;
                 t.screen = Screen::Bridge(page);
             }
             Action::Call => {
+                if self.walk.is_dock() {
+                    t.counter = Some(Deck::Home);
+                }
                 t.radio_return = Some(Deck::Home);
                 t.screen = Screen::Radio(RadioPage::Incoming);
             }
@@ -207,6 +244,35 @@ impl Ship {
             return;
         }
         let mut p = Paint(pixels);
+        if self.walk.is_dock() {
+            self.dock_hud(t, &mut p);
+        } else {
+            self.deck_hud(t, &mut p);
+        }
+        p.ring(STICK, 43., 42., BLACK, 90);
+        p.ring(STICK, 43., 1.5, TEAL, 177);
+        let [x, y] = self.stick.map_or([0., 0.], |(_, a)| a);
+        p.ring(
+            [STICK[0] + x * 29., STICK[1] - y * 29.],
+            11.,
+            11.,
+            TEAL,
+            197,
+        );
+        for k @ Key(area, _, label) in self.keys(t).into_iter().flatten() {
+            let selected = self.press.is_some_and(|(_, _, key)| key == k);
+            let ink = if area == PRIMARY { AMBER } else { TEAL };
+            p.dim(area, if selected { ink } else { BLACK }, 223);
+            p.fill(rect(area.x, area.y, area.w, 2), ink);
+            p.text(
+                area.x + (area.w - label.chars().count() * 8) / 2,
+                area.y + (area.h - 8) / 2,
+                label,
+                if selected { BLACK } else { ink },
+            );
+        }
+    }
+    fn deck_hud(&self, t: &Terminal, p: &mut Paint<'_>) {
         let here = self.walk.nearest();
         let y = self.walk.position.y;
         let room = if y > 12. {
@@ -269,28 +335,6 @@ impl Ship {
             );
         }
         p.ring([mx as f32, my as f32], 3., 3., WHITE, 255);
-        p.ring(STICK, 43., 42., BLACK, 90);
-        p.ring(STICK, 43., 1.5, TEAL, 177);
-        let [x, y] = self.stick.map_or([0., 0.], |(_, a)| a);
-        p.ring(
-            [STICK[0] + x * 29., STICK[1] - y * 29.],
-            11.,
-            11.,
-            TEAL,
-            197,
-        );
-        for k @ Key(area, _, label) in self.keys(t).into_iter().flatten() {
-            let selected = self.press.is_some_and(|(_, _, key)| key == k);
-            let ink = if area == PRIMARY { AMBER } else { TEAL };
-            p.dim(area, if selected { ink } else { BLACK }, 223);
-            p.fill(rect(area.x, area.y, area.w, 2), ink);
-            p.text(
-                area.x + (area.w - label.chars().count() * 8) / 2,
-                area.y + (area.h - 8) / 2,
-                label,
-                if selected { BLACK } else { ink },
-            );
-        }
         let hint = if t.payroll.book.pending() {
             "МАНИФЕСТ / К ЛЕБЁДКЕ".into()
         } else {
@@ -309,7 +353,7 @@ impl Ship {
                 _ if t.planned.is_some() => "К ШЛЮЗУ / ЖЁЛТАЯ МЕТКА".into(),
                 Some(Port::Bridge) => "ПТ-6 / ПОЛСТАВКИ".into(),
                 Some(Port::Winch) => "ЛЕБЁДКА / ТРЮМ СВОБОДЕН".into(),
-                None => "ПРОВЕДИ СПРАВА ДЛЯ ОБЗОРА".into(),
+                _ => "ПРОВЕДИ СПРАВА ДЛЯ ОБЗОРА".into(),
             }
         };
         p.dim(rect(108, 185, 219, 22), BLACK, 195);

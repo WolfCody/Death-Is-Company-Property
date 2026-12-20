@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PT-6 hull kit. Use the same quads on the portable depth rasterizer and GLES.
 use company_game::ship::{fixtures, Port};
+#[path = "dock.rs"]
+mod dock;
 type Point = [f32; 3];
 type Paint = [u8; 3];
 pub struct Quad {
@@ -375,6 +377,7 @@ impl Default for Hull {
                         );
                     }
                 }
+                Some(_) => unreachable!("dock-only fitting"),
                 None => {
                     h.block([x, y, 0.57], [w, d, 1.14], IRON, 0);
                     h.block([x, y, 1.13], [w + 0.03, d + 0.03, 0.16], accent, 0);

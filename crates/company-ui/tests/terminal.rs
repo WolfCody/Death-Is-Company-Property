@@ -12,6 +12,11 @@ fn touch_flow_ignores_other_fingers_and_canceled_releases() {
     assert_eq!(ui.screen(), Screen::Terminal);
     assert!(ui.touch_down(1, Some((30, 150))));
     assert!(ui.touch_up(1, Some((30, 150))));
+    assert_eq!(ui.screen(), Screen::Dock);
+    let mut ship = company_ui::ship::Ship::default();
+    ship.sync(ui.screen());
+    ship.down(&ui, 1, [400., 138.]);
+    ship.up(&mut ui, 1, [400., 138.]);
     assert_eq!(ui.screen(), Screen::Bridge(company_ui::Deck::Home));
     for point in [Some((55, 155)), Some((282, 212)), Some((282, 212))] {
         assert!(ui.touch_down(1, point));

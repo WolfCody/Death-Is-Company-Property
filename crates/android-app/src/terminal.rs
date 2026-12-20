@@ -140,13 +140,13 @@ impl AppUi {
     }
 
     fn walking(&self) -> bool {
-        self.terminal.screen() == Screen::Walk
+        matches!(self.terminal.screen(), Screen::Walk | Screen::Dock)
     }
     fn active_scene(&self) -> bool {
         self.walking() || self.is_live_drill()
     }
     fn frame_size(&self) -> (usize, usize) {
-        if self.is_drill() || self.walking() {
+        if self.is_drill() || self.walking() || self.terminal.screen() == Screen::Terminal {
             (hud::WIDTH, hud::HEIGHT)
         } else {
             (WIDTH, HEIGHT)
@@ -197,10 +197,9 @@ impl AppUi {
         self.terminal.back();
         if settled {
             self.terminal.arrive();
-            self.ship
-                .walk
-                .arrive(self.terminal.receipt.as_ref().is_some_and(|r| r.lost));
+            self.ship.walk = company_game::ship::Walk::dock();
         }
+        self.ship.sync(self.terminal.screen());
     }
 
     fn pointer_move(&mut self, id: i32, [x, y]: [f32; 2], viewport: Option<Viewport>) {
@@ -328,6 +327,7 @@ impl AppUi {
                 }
             }
         }
+        self.ship.sync(self.terminal.screen());
     }
 
     #[cfg(target_os = "android")]
@@ -558,6 +558,7 @@ impl AppUi {
             self.scene.ship_fallback(
                 &mut self.pixels,
                 self.ship.camera(),
+                self.ship.walk.is_dock(),
                 company_ui::ship::Ship::links(&self.terminal),
             );
             self.ship.overlay(&self.terminal, &mut self.pixels);
@@ -678,6 +679,7 @@ impl GpuWindow {
             self.scene.ship(
                 viewport,
                 ui.ship.camera(),
+                ui.ship.walk.is_dock(),
                 company_ui::ship::Ship::links(&ui.terminal),
                 RgbaLayer {
                     size: [hud::WIDTH as i32, hud::HEIGHT as i32],
@@ -1257,7 +1259,7 @@ mod tests {
             (160., "L12", 12, 210),
         ] {
             let mut ui = AppUi::new();
-            tap(&mut ui, 105., 150.);
+            dispatch(&mut ui);
             tap(&mut ui, 285., 156.);
             tap(&mut ui, 120., y);
             tap(&mut ui, 120., y);
@@ -1308,7 +1310,9 @@ mod tests {
     fn board() -> AppUi {
         let mut ui = AppUi::new();
         tap(&mut ui, 105., 150.);
-        tap(&mut ui, 270., 110.);
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        tap(&mut ui, 402., 185.);
+        assert_eq!(ui.terminal.screen(), Screen::Walk);
         assert!(ui.walking());
         ui
     }
@@ -1351,11 +1355,18 @@ mod tests {
         for _ in 0..3 {
             follow_guide(&mut ui);
         }
-        assert!(ui.walking() && ui.terminal.payroll.book.pending());
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert!(ui.terminal.payroll.book.pending());
+        tap(&mut ui, 400., 104.);
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Appraisal));
+        tap(&mut ui, 260., 210.);
+        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Manifest));
+        ui.back();
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
         assert!(!ui.terminal.payroll.meal);
         tap(&mut ui, 390., 181.);
         assert!(ui.walking(), "no second departure before signing");
-        walk_deck(&mut ui, 0., 1., 72);
+        walk_deck(&mut ui, 0., -1., 411);
         walk_deck(&mut ui, -1., 0., 40);
         assert_eq!(ui.ship.walk.nearest(), Some(Port::Winch));
         tap(&mut ui, 390., 181.);
@@ -1394,7 +1405,7 @@ mod tests {
         assert!(ui.walking());
         assert_eq!(ui.ship.walk.position, pos);
         ui.back();
-        assert_eq!(ui.terminal.screen(), Screen::Bridge(company_ui::Deck::Home));
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
     }
     #[test]
     fn first_order_can_be_walked_and_signed_after_restarting_at_the_tug() {
@@ -1406,13 +1417,13 @@ mod tests {
         follow_guide(&mut ui);
         assert!(ui.drill.as_ref().unwrap().fulfilled());
         follow_guide(&mut ui);
-        assert_eq!(ui.terminal.screen(), Screen::Bridge(Deck::Manifest));
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
         let snapshot = ui.terminal.payroll.encode();
         for (y, cash, kept) in [(160., 480, false), (210., 240, true)] {
             let mut resumed = AppUi::new();
             resumed.terminal.payroll =
                 company_game::drill::shift::Payroll::decode(&snapshot).unwrap();
-            tap(&mut resumed, 105., 150.);
+            dispatch(&mut resumed);
             assert_eq!(resumed.terminal.screen(), Screen::Bridge(Deck::Manifest));
             tap(&mut resumed, 130., y);
             assert_eq!(resumed.terminal.screen(), Screen::Bridge(Deck::Journal(1)));
@@ -1453,8 +1464,14 @@ mod tests {
         tap(&mut ui, 387., 52.);
         assert_eq!(ui.terminal.payroll.cash, 40);
     }
-    fn start_job(ui: &mut AppUi) {
+    fn dispatch(ui: &mut AppUi) {
         tap(ui, 105., 150.);
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert!(ui.ship.walk.is_dock());
+        tap(ui, 400., 138.);
+    }
+    fn start_job(ui: &mut AppUi) {
+        dispatch(ui);
         tap(ui, 65., 155.);
         tap(ui, 285., 208.);
         tap(ui, 285., 208.);
@@ -1462,7 +1479,7 @@ mod tests {
     #[test]
     fn shift_pauses_across_lab_and_returns_with_cargo() {
         let mut ui = AppUi::new();
-        tap(&mut ui, 105., 150.);
+        dispatch(&mut ui);
         tap(&mut ui, 170., 155.);
         tap(&mut ui, 110., 75.);
         tap(&mut ui, 285., 208.);
@@ -1481,10 +1498,17 @@ mod tests {
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
-        assert_eq!(
-            ui.terminal.screen(),
-            Screen::Bridge(company_ui::Deck::Report)
-        );
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.last.unwrap().gross(), 80);
+        for _ in 0..2 {
+            tap(&mut ui, 400., 104.);
+            assert_eq!(
+                ui.terminal.screen(),
+                Screen::Bridge(company_ui::Deck::Appraisal)
+            );
+            tap(&mut ui, 45., 210.);
+            assert_eq!(ui.terminal.screen(), Screen::Dock);
+        }
         assert_eq!(ui.terminal.payroll.book.done(), 0);
         assert_eq!(ui.terminal.payroll.cash, 240 + 80);
         assert!(!ui.terminal.paused);

@@ -3,6 +3,13 @@
 use wolf_engine::Vec2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Port {
+    Weigh,
+    Orders,
+    Scan,
+    Gear,
+    Link,
+    Logs,
+    Board,
     Bridge,
     Radio,
     Mess,
@@ -15,6 +22,13 @@ use Port::*;
 impl Port {
     pub fn name(self) -> &'static str {
         match self {
+            Weigh => "ПРИЁМКА",
+            Orders => "ПУЛЬТ",
+            Scan => "СКАНЕР",
+            Gear => "ОРУЖИЕ",
+            Link => "РАЦИЯ",
+            Logs => "ЖУРНАЛ",
+            Board => "ПТ-6",
             Bridge => "РУБКА",
             Radio => "РАЦИЯ",
             Mess => "КАМБУЗ",
@@ -70,6 +84,7 @@ pub fn walkable(fixtures: &[Fixture], p: Vec2) -> bool {
 
 /// The deck is safe. None of the arena's combat, inventory or timers tick here.
 pub struct Walk {
+    dock: bool,
     fittings: Vec<Fixture>,
     pub position: Vec2,
     pub yaw: f32,
@@ -81,6 +96,7 @@ pub struct Walk {
 impl Default for Walk {
     fn default() -> Self {
         Self {
+            dock: false,
             fittings: fixtures(),
             position: Vec2::new(0., 14.16),
             yaw: 0.,
@@ -91,7 +107,52 @@ impl Default for Walk {
     }
 }
 
+/// A single source of truth for the seven workstations and collision masks.
+pub fn dock_fittings() -> Vec<Fixture> {
+    [
+        (Weigh, -2.15, 2.55, 2.04, 1.12),
+        (Orders, 2.15, 2.55, 1.77, 1.12),
+        (Gear, -4.25, 5.72, 1.64, 1.02),
+        (Scan, 4.25, 5.72, 1.64, 1.02),
+        (Link, -4.78, 0.36, 1.52, 1.03),
+        (Logs, 4.78, 0.36, 1.52, 1.03),
+        (Board, 0., 12.15, 3.92, 0.6),
+    ]
+    .into_iter()
+    .map(|(port, x, y, w, d)| Fixture {
+        port: Some(port),
+        center: Vec2::new(x, y),
+        size: Vec2::new(w, d),
+    })
+    .collect()
+}
+
 impl Walk {
+    pub fn dock() -> Self {
+        Self {
+            dock: true,
+            fittings: dock_fittings(),
+            position: Vec2::new(0., 0.),
+            yaw: 0.,
+            pitch: 0.065,
+            stride: 0.,
+            bob: 0.,
+        }
+    }
+    pub fn is_dock(&self) -> bool {
+        self.dock
+    }
+    fn allowed(&self, p: Vec2) -> bool {
+        if !self.dock {
+            return walkable(&self.fittings, p);
+        }
+        let x = p.x.abs();
+        // Chamfered concourse perimeter, opening onto the gangway.
+        let floor = (x < 6.62 && p.y > -3.45 && p.y < 7.78 && x + (p.y - 2.2).abs() < 10.43)
+            || (x < 1.62 && p.y >= 7.2 && p.y < 11.5);
+        floor && self.fittings.iter().all(|f| f.distance(p) >= 0.37)
+    }
+
     pub fn fittings(&self) -> &[Fixture] {
         &self.fittings
     }
@@ -111,7 +172,7 @@ impl Walk {
             .filter_map(|f| {
                 let port = f.port?;
                 let distance = f.distance(self.position);
-                (distance < 1.48).then_some((port, distance))
+                (distance < if self.dock { 2.43 } else { 1.48 }).then_some((port, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(port, _)| port)
@@ -127,7 +188,7 @@ impl Walk {
         let delta = Vec2::new(c * right + s * forward, c * forward - s * right) * k;
         let start = self.position;
         for d in [Vec2::new(delta.x, 0.), Vec2::new(0., delta.y)] {
-            if walkable(&self.fittings, self.position + d) {
+            if self.allowed(self.position + d) {
                 self.position = self.position + d;
             }
         }
@@ -145,6 +206,39 @@ impl Walk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_concourse_leads_to_the_tug_and_keeps_feet_on_the_gangway() {
+        let mut walk = Walk::dock();
+        for _ in 0..500 {
+            walk.tick([0., 1.]);
+        }
+        assert_eq!(walk.nearest(), Some(Board));
+        assert!((11.4..11.5).contains(&walk.position.y));
+        for _ in 0..130 {
+            walk.tick([-1., 0.]);
+        }
+        assert!((-1.62..-1.55).contains(&walk.position.x));
+        for _ in 0..61 {
+            walk.tick([1., 0.]);
+        }
+        for _ in 0..660 {
+            walk.tick([0., -1.]);
+        }
+        assert!((-3.45..-3.4).contains(&walk.position.y));
+        for (height, left, right) in [(0., Link, Logs), (2.55, Weigh, Orders), (5.72, Gear, Scan)] {
+            for side in [-1., 1.] {
+                let mut w = Walk::dock();
+                for _ in 0..(height * 120. / 3.15) as usize {
+                    w.tick([0., 1.]);
+                }
+                for _ in 0..200 {
+                    w.tick([side, 0.]);
+                }
+                assert_eq!(w.nearest(), Some(if side < 0. { left } else { right }));
+                assert!(w.allowed(w.position));
+            }
+        }
+    }
     #[test]
     fn central_passage_reaches_every_station_and_stops_at_both_ends() {
         let mut walk = Walk::default();

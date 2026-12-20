@@ -42,12 +42,12 @@ pub struct SceneRenderer {
     depth: Vec<f32>,
     station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
-    hull: Option<crate::ship::Hull>,
+    hull: [Option<crate::ship::Hull>; 2],
 }
 
 impl SceneRenderer {
     /// Same geometry and perspective as the GLES path on devices without EGL.
-    pub fn ship_fallback(&mut self, pixels: &mut [Color], camera: Camera, links: u8) {
+    pub fn ship_fallback(&mut self, pixels: &mut [Color], camera: Camera, dock: bool, links: u8) {
         use crate::hud::{HEIGHT, WIDTH};
         let Some(out) = pixels.get_mut(..WIDTH * HEIGHT) else {
             return;
@@ -56,7 +56,14 @@ impl SceneRenderer {
         self.depth.resize(out.len(), 0.);
         self.depth.fill(0.);
         let mut view = Raster::new(out, &mut self.depth, WIDTH, HEIGHT, camera);
-        for face in &self.hull.get_or_insert_with(Default::default).faces {
+        let mesh = self.hull[usize::from(dock)].get_or_insert_with(|| {
+            if dock {
+                crate::ship::Hull::dock()
+            } else {
+                crate::ship::Hull::default()
+            }
+        });
+        for face in &mesh.faces {
             let [a, b, c, _] = face.corners;
             let mut color = face.color;
             match face.material {

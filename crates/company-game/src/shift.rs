@@ -38,6 +38,58 @@ pub const ITEMS: [Item; 5] = [
         price: 110,
     },
 ];
+/// A read-only itemisation of the last settled flight. Never a source of credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Appraisal {
+    pub bag: u8,
+    pub trophies: u8,
+    pub premium: i64,
+    pub paid: i64,
+    pub expenses: i64,
+    pub lost: bool,
+}
+impl Appraisal {
+    pub fn gross(self) -> i64 {
+        self.items().map(|i| ITEMS[i].price).sum::<i64>()
+            + i64::from(self.trophies) * 180
+            + self.premium
+    }
+    pub fn items(self) -> impl Iterator<Item = usize> {
+        (0..ITEMS.len()).filter(move |i| self.bag & (1 << i) != 0)
+    }
+    fn encode(self) -> String {
+        format!(
+            "1 {} {} {} {} {} {}",
+            self.bag,
+            self.trophies,
+            self.premium,
+            self.paid,
+            self.expenses,
+            u8::from(self.lost)
+        )
+    }
+    fn decode<'a>(f: &mut impl Iterator<Item = &'a str>) -> Option<Self> {
+        let a = Self {
+            bag: f.next()?.parse().ok()?,
+            trophies: f.next()?.parse().ok()?,
+            premium: f.next()?.parse().ok()?,
+            paid: f.next()?.parse().ok()?,
+            expenses: f.next()?.parse().ok()?,
+            lost: match f.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+        };
+        (a.bag < 32
+            && a.trophies <= 8
+            && (0..=999999).contains(&a.premium)
+            && (0..=a.gross()).contains(&a.paid)
+            && (0..=999999).contains(&a.expenses)
+            && (!a.lost || a.gross() == 0))
+            .then_some(a)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payroll {
     pub cash: i64,
@@ -46,6 +98,7 @@ pub struct Payroll {
     pub site: Site,
     closed: u64,
     pub book: Logbook,
+    pub last: Option<Appraisal>,
     pub returns: u64,
     pub meal: bool,
 }
@@ -83,6 +136,7 @@ impl Default for Payroll {
             site: Site::Noon,
             closed: 0,
             book: Logbook::default(),
+            last: None,
             returns: 0,
             meal: false,
         }
@@ -133,6 +187,9 @@ impl Payroll {
             self.debt = 0;
         }
         let paid = self.credit(gross);
+        let slip = self.last.get_or_insert_with(Appraisal::default);
+        slip.premium += gross;
+        slip.paid += paid;
         Some(Receipt {
             lost: false,
             gross,
@@ -145,7 +202,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON4\n{} {} {} {} {} {} {} {} {}\n{}\n",
+            "NOON5\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -155,7 +212,8 @@ impl Payroll {
             self.site.index(),
             self.returns,
             u8::from(self.meal),
-            self.book.encode()
+            self.book.encode(),
+            self.last.map_or_else(|| "0".into(), Appraisal::encode)
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
@@ -166,14 +224,14 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            "NOON2" | "NOON3" | "NOON4" => (
+            "NOON2" | "NOON3" | "NOON4" | "NOON5" => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
             ),
             _ => return None,
         };
-        let (returns, meal) = if version == "NOON4" {
+        let (returns, meal) = if matches!(version, "NOON4" | "NOON5") {
             (
                 f.next()?.parse::<u64>().ok()?,
                 match f.next()? {
@@ -185,13 +243,23 @@ impl Payroll {
         } else {
             (0, false)
         };
-        let has_book = matches!(version, "NOON3" | "NOON4");
+        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5");
         let book = if has_book {
             Logbook::decode(&mut f)?
         } else {
             Logbook::default()
         };
+        let last = if version == "NOON5" {
+            match f.next()? {
+                "0" => None,
+                "1" if closed > 0 => Some(Appraisal::decode(&mut f)?),
+                _ => return None,
+            }
+        } else {
+            None
+        };
         (cash >= 0
+            && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
             && site.index() < 3
             && debt >= 0
             && sold.iter().all(|&v| v < 32)
@@ -200,6 +268,7 @@ impl Payroll {
             && closed < u64::MAX
             && f.next().is_none())
         .then_some(Self {
+            last,
             returns,
             meal,
             cash: if has_book {
@@ -286,6 +355,18 @@ impl Payroll {
             d.cargo()
         };
         let paid = self.credit(gross);
+        let mut slip = Appraisal {
+            lost,
+            paid,
+            expenses,
+            ..Default::default()
+        };
+        if !lost {
+            slip.bag = m.bag;
+            slip.trophies = m.recovered.count_ones() as u8;
+            slip.premium = gross - slip.gross();
+        }
+        self.last = Some(slip);
         Some(Receipt {
             lost,
             gross,
@@ -701,6 +782,8 @@ mod tests {
         assert!(pay.settle(&d).unwrap().lost);
         assert!(pay.settle(&d).is_none());
         assert_eq!((pay.debt, pay.cash), (450, ADVANCE));
+        assert_eq!(pay.last.unwrap().gross(), 0);
+        assert!(pay.last.unwrap().lost);
         let mut d = pay.launch();
         for v in ITEMS {
             d.player.position = v.pos;
@@ -750,6 +833,35 @@ mod voyage_tests {
         receipt
     }
 
+    #[test]
+    fn dock_slip_is_itemised_persisted_and_never_spendable_twice() {
+        let mut p = Payroll::default();
+        let old = format!("NOON4 240 0 0 0 0 0 0 0 0 {}", p.book.encode());
+        assert_eq!(Payroll::decode(&old), Some(p.clone()));
+        let mut d = p.launch();
+        let m = d.shift.as_mut().unwrap();
+        m.bag = 9;
+        m.recovered = 0b101;
+        m.returned = true;
+        let receipt = p.settle(&d).unwrap();
+        let slip = p.last.unwrap();
+        assert_eq!(slip.items().collect::<Vec<_>>(), vec![0, 3]);
+        assert_eq!(slip.trophies, 2);
+        assert_eq!(slip.gross(), 80 + 60 + 360);
+        assert_eq!(slip.gross(), receipt.gross);
+        let mut saved = Payroll::decode(&p.encode()).unwrap();
+        assert_eq!(saved, p);
+        assert!(saved.settle(&d).is_none());
+        assert_eq!(saved, p);
+        complete(&mut p, Flight::Story);
+        assert!(p.book.pending());
+        assert_eq!(p.last.unwrap().gross(), 0);
+        p.decide(Decision::Sell).unwrap();
+        assert_eq!(p.last.unwrap().premium, 240);
+        let before = p.clone();
+        assert!(p.decide(Decision::Sell).is_none());
+        assert_eq!(Payroll::decode(&p.encode()), Some(before));
+    }
     #[test]
     fn all_orders_survive_restart_and_each_final_deed_requires_its_own_evidence() {
         for ending in Ending::ALL {

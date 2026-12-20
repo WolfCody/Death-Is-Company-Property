@@ -49,10 +49,10 @@ pub struct ArenaGpu {
     station: Option<wolf_engine::noon::Site>,
     programs: [gl::Id; 3],
     ship_program: gl::Id,
-    ship_uniforms: [i32; 6],
-    ship_count: i32,
-    vao: [gl::Id; 4],
-    vbo: [gl::Id; 3],
+    ship_uniforms: [i32; 7],
+    ship_count: [i32; 2],
+    vao: [gl::Id; 5],
+    vbo: [gl::Id; 4],
     textures: [gl::Id; 3],
     frame: gl::Id,
     depth: gl::Id,
@@ -329,8 +329,8 @@ impl ArenaGpu {
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
-            gl::glGenVertexArrays(4, this.vao.as_mut_ptr());
-            gl::glGenBuffers(3, this.vbo.as_mut_ptr());
+            gl::glGenVertexArrays(5, this.vao.as_mut_ptr());
+            gl::glGenBuffers(4, this.vbo.as_mut_ptr());
             gl::glGenTextures(3, this.textures.as_mut_ptr());
             gl::glGenFramebuffers(1, &mut this.frame);
             gl::glGenRenderbuffers(1, &mut this.depth);
@@ -577,6 +577,7 @@ impl ArenaGpu {
         &mut self,
         viewport: [i32; 4],
         camera: Camera,
+        dock: bool,
         links: u8,
         hud: RgbaLayer<'_>,
     ) -> Result<(), String> {
@@ -589,9 +590,17 @@ impl ArenaGpu {
                 c"u_forward",
                 c"u_scale",
                 c"u_links",
+                c"u_dock",
             ]
             .map(|name| uniform(self.ship_program, name));
-            let hull = company_ui::ship::Hull::default();
+        }
+        let idx = usize::from(dock);
+        if self.ship_count[idx] == 0 {
+            let hull = if dock {
+                company_ui::ship::Hull::dock()
+            } else {
+                company_ui::ship::Hull::default()
+            };
             let mut vertices = Vec::with_capacity(hull.faces.len() * 6);
             for q in hull.faces {
                 let [a, b, c, d] = q.corners;
@@ -600,9 +609,9 @@ impl ArenaGpu {
                 push(&mut vertices, [a, b, c], color);
                 push(&mut vertices, [a, c, d], color);
             }
-            bind_attributes(self.vao[3], self.vbo[2]);
+            bind_attributes(self.vao[3 + idx], self.vbo[2 + idx]);
             upload(&vertices, gl::STATIC);
-            self.ship_count = vertices.len() as i32;
+            self.ship_count[idx] = vertices.len() as i32;
         }
         let size = [1280, 576];
         self.target(size)?;
@@ -627,8 +636,9 @@ impl ArenaGpu {
                 fy,
             );
             gl::glUniform1i(self.ship_uniforms[5], i32::from(links));
-            gl::glBindVertexArray(self.vao[3]);
-            gl::glDrawArrays(gl::TRI, 0, self.ship_count);
+            gl::glUniform1i(self.ship_uniforms[6], i32::from(dock));
+            gl::glBindVertexArray(self.vao[3 + idx]);
+            gl::glDrawArrays(gl::TRI, 0, self.ship_count[idx]);
         }
         self.finish(viewport, 0., false, BodycamOptics::default(), Some(hud))
     }
@@ -676,8 +686,8 @@ impl Drop for ArenaGpu {
         // NativeActivity owner drops this value before making EGL non-current.
         // GLES permits deletion of zero names for partially allocated objects.
         unsafe {
-            gl::glDeleteVertexArrays(4, self.vao.as_ptr());
-            gl::glDeleteBuffers(3, self.vbo.as_ptr());
+            gl::glDeleteVertexArrays(5, self.vao.as_ptr());
+            gl::glDeleteBuffers(4, self.vbo.as_ptr());
             gl::glDeleteTextures(3, self.textures.as_ptr());
             gl::glDeleteRenderbuffers(1, &self.depth);
             gl::glDeleteFramebuffers(1, &self.frame);
