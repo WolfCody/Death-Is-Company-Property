@@ -255,18 +255,17 @@ impl Drone {
         }
     }
     pub fn station(&self) -> Option<Station> {
+        // At the aisle centre prefer A unless the camera looks to starboard.
+        // Sub-pixel stick drift after a strafe must not silently swap the target.
+        let right = self.x > 0.28 || (self.x.abs() <= 0.28 && self.yaw.sin() > 0.34);
         if self.y < 2.1 && self.x.abs() < 1.6 {
             Some(Station::Hatch)
         } else if (self.y - TECH).abs() < 1.33 {
-            Some(if self.x > 0. {
-                Station::Valve
-            } else {
-                Station::Fuse
-            })
+            Some(if right { Station::Valve } else { Station::Fuse })
         } else if !self.open && (self.y - DOOR).abs() < 1.74 && self.x.abs() < 1.65 {
             Some(Station::Gate)
         } else if (self.y - RACK).abs() < 1.38 {
-            Some(Station::Pod(usize::from(self.x > 0.)))
+            Some(Station::Pod(usize::from(right)))
         } else if self.y > PHONE - 1.32 && self.x.abs() < 1.65 {
             Some(Station::Phone)
         } else {
@@ -511,6 +510,34 @@ mod tests {
         assert_eq!(s.operate(), Event::Blocked);
         drive(s, 133);
         assert_eq!(s.operate(), Event::Found);
+    }
+    #[test]
+    fn aisle_target_survives_round_trip_strafe_and_can_be_aimed() {
+        let mut s = probe(&Payroll::default());
+        drive(&mut s, 100);
+        assert_eq!(s.operate(), Event::Switch);
+        for _ in 0..36 {
+            s.tick([1., 0.], false);
+        }
+        assert_eq!(s.operate(), Event::Switch);
+        for _ in 0..36 {
+            s.tick([-1., 0.], false);
+        }
+        drive(&mut s, 96);
+        assert_eq!(s.operate(), Event::Switch);
+        drive(&mut s, 136);
+        assert_eq!(
+            s.recovery.drone.as_ref().unwrap().station(),
+            Some(Station::Pod(0))
+        );
+        s.turn(0.8, 0.);
+        assert_eq!(
+            s.recovery.drone.as_ref().unwrap().station(),
+            Some(Station::Pod(1))
+        );
+        s.turn(-0.8, 0.);
+        assert_eq!(s.operate(), Event::Found);
+        assert_eq!(s.recovery.aboard().unwrap().kind, 1);
     }
     #[test]
     fn radio_blackout_and_failure_never_settle_a_sample() {

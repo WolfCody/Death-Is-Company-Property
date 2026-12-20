@@ -2,7 +2,7 @@
 //! The bridge console owns one live sortie. Back opens a suspended recall panel.
 use super::*;
 use crate::Color;
-use company_game::night::{Bus, Drone, Event, FERRY};
+use company_game::night::{Bus, Drone, Event, Station, FERRY};
 #[path = "crawler.rs"]
 mod crawler;
 use company_game::belt::{dot, price, Case, Lock, Sortie, Vessel, CONTACTS, DOCK};
@@ -27,7 +27,7 @@ enum Key {
     Back,
     Ferry,
     Power,
-    Use,
+    Use(Option<Station>),
     Scan,
     Detach,
     Rail,
@@ -132,13 +132,13 @@ impl Helm {
             };
         }
         if let Some(s) = &self.flight {
-            if s.recovery.drone.is_some() {
+            if let Some(d) = &s.recovery.drone {
                 return [
                     (TARGET, Key::Power),
                     (AUTO, Key::Scan),
                     (HOME, Key::Rail),
                     (STOP, Key::Detach),
-                    (TOOL, Key::Use),
+                    (TOOL, Key::Use(d.station())),
                 ]
                 .into_iter()
                 .find_map(|(r, k)| hit(r).then_some(k));
@@ -278,9 +278,9 @@ impl Helm {
                             }
                         }
                         Key::Detach if !self.detach => self.detach = true,
-                        Key::Detach | Key::Use | Key::Scan => {
+                        Key::Detach | Key::Use(_) | Key::Scan => {
                             let event = match k {
-                                Key::Use => s.operate(),
+                                Key::Use(_) => s.operate(),
                                 Key::Scan => s.recovery.scan(),
                                 _ => s.recovery.abort(),
                             };

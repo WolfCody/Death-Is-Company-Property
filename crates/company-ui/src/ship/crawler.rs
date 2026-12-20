@@ -67,7 +67,7 @@ impl Helm {
                     "ВЗЯТЬ Б"
                 },
                 if d.scanned {
-                    "ТОЛЬКО ОДНА КАССЕТА"
+                    "ВЫБОР А / Б  ПОВЕРНИ КАМЕРУ"
                 } else {
                     "СКАН ДАСТ СОСТАВ И КАЧЕСТВО"
                 },
@@ -116,7 +116,7 @@ impl Helm {
         self.key(
             p,
             TOOL,
-            Key::Use,
+            Key::Use(socket),
             button,
             if socket.is_some() { AMBER } else { MUTED },
         );
@@ -190,6 +190,10 @@ impl Helm {
         if d.scanned {
             p.dim(rect(103, 39, 263, 18), VOID, 211);
             for (i, a) in d.samples.iter().enumerate() {
+                if d.picked.is_none() && socket == Some(Station::Pod(i)) {
+                    p.dim(rect(104 + 130 * i, 39, 129, 18), [114, 56, 16, 255], 224);
+                    p.fill(rect(104 + 130 * i, 55, 129, 2), AMBER);
+                }
                 p.text(
                     108 + 130 * i,
                     44,
