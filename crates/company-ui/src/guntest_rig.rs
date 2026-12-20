@@ -154,7 +154,11 @@ pub(super) fn emit(
             [0., 0.],
         );
         part(
-            if id % 2 == 0 { 0xC43B24 } else { 0xDCA750 },
+            if id.is_multiple_of(2) {
+                0xC43B24
+            } else {
+                0xDCA750
+            },
             [0.012, i * 0.331, 1.111],
             [0.059, 0.005, 0.024],
             [0., 0.],

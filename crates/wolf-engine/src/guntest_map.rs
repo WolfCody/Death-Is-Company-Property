@@ -29,9 +29,10 @@ pub fn faces() -> &'static [Face] {
             mesh.door_panels.is_empty(),
             "GuNTest uses static door geometry"
         );
-        let quads = mesh.vertices.chunks_exact(6 * STRIDE);
-        assert!(quads.remainder().is_empty());
+        let (quads, remainder) = mesh.vertices.as_chunks::<{ 6 * STRIDE }>();
+        assert!(remainder.is_empty());
         quads
+            .iter()
             .map(|q| Face {
                 corners: [0, 1, 2, 5]
                     .map(|i| q[(i * STRIDE)..(i * STRIDE + 3)].try_into().unwrap()),
