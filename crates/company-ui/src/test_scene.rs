@@ -42,12 +42,18 @@ pub struct SceneRenderer {
     depth: Vec<f32>,
     station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
-    hull: [Option<crate::ship::Hull>; 2],
+    hull: [Option<crate::ship::Hull>; 3],
 }
 
 impl SceneRenderer {
     /// Same geometry and perspective as the GLES path on devices without EGL.
-    pub fn ship_fallback(&mut self, pixels: &mut [Color], camera: Camera, dock: bool, links: u8) {
+    pub fn ship_fallback(
+        &mut self,
+        pixels: &mut [Color],
+        camera: Camera,
+        scene: crate::ship::Scene,
+        links: u8,
+    ) {
         use crate::hud::{HEIGHT, WIDTH};
         let Some(out) = pixels.get_mut(..WIDTH * HEIGHT) else {
             return;
@@ -56,19 +62,14 @@ impl SceneRenderer {
         self.depth.resize(out.len(), 0.);
         self.depth.fill(0.);
         let mut view = Raster::new(out, &mut self.depth, WIDTH, HEIGHT, camera);
-        let mesh = self.hull[usize::from(dock)].get_or_insert_with(|| {
-            if dock {
-                crate::ship::Hull::dock()
-            } else {
-                crate::ship::Hull::default()
-            }
-        });
+        let mesh = self.hull[scene.index()].get_or_insert_with(|| scene.hull());
         for face in &mesh.faces {
             let [a, b, c, _] = face.corners;
             let mut color = face.color;
             match face.material {
+                20..=23 if links & (1 << (face.material - 20)) != 0 => color = [44, 36, 39],
                 10..=15 if links & (1 << (face.material - 10)) == 0 => color = [41, 57, 57],
-                0 | 5 => {
+                0 | 5 | 8 | 9 => {
                     let gain = if a[2] == b[2] && b[2] == c[2] {
                         1.16
                     } else if a[0] == b[0] && b[0] == c[0] {
@@ -92,8 +93,17 @@ impl SceneRenderer {
             let v = (HEIGHT as f32 * 0.5 - (i / WIDTH) as f32) / view.focal;
             let ray = |j: usize| view.forward[j] + u * view.right[j] + v * view.up[j];
             let forward = ray(1).max(0.001);
-            let x = (ray(0) / forward + 0.137) / 0.169;
-            let y = (ray(2) / forward - 0.072) / 0.169;
+            let (x, y) = if scene == crate::ship::Scene::Belt {
+                (
+                    (ray(0) / forward + 0.54) / 0.37,
+                    (ray(2) / forward - 0.46) / 0.37,
+                )
+            } else {
+                (
+                    (ray(0) / forward + 0.137) / 0.169,
+                    (ray(2) / forward - 0.072) / 0.169,
+                )
+            };
             let r = x * x + y * y;
             let row = 0.974 * y - 0.226 * x;
             let ring = r + 31.49 * row * row;

@@ -1,5 +1,6 @@
 //! Contract 001. All distances refer to the live physics body.
 use super::{Drill, SPAWN};
+use crate::belt::{Belt, Case, Lock, Sortie, Ticket, Vessel, BUYOUT, RESERVES};
 use crate::story::{Decision, Ending, Flight, Logbook, Order};
 use wolf_engine::{noon::Site, Vec2};
 pub const MEAL_PRICE: i64 = 120;
@@ -99,6 +100,7 @@ pub struct Payroll {
     closed: u64,
     pub book: Logbook,
     pub last: Option<Appraisal>,
+    pub belt: Belt,
     pub returns: u64,
     pub meal: bool,
 }
@@ -137,6 +139,7 @@ impl Default for Payroll {
             closed: 0,
             book: Logbook::default(),
             last: None,
+            belt: Belt::default(),
             returns: 0,
             meal: false,
         }
@@ -199,10 +202,57 @@ impl Payroll {
         })
     }
 
+    pub fn undock(&self, vessel: Vessel) -> Option<Sortie> {
+        (!self.book.pending() && self.closed < u64::MAX - 1)
+            .then(|| Sortie::launch(vessel, self.closed + 1, self.belt.left))
+    }
+    pub fn moor(&mut self, s: &Sortie) -> Option<Ticket> {
+        if s.run != self.closed + 1 || self.book.pending() || s.lock() != Lock::Berth {
+            return None;
+        }
+        let mut ticket = Ticket {
+            cargo: s.cargo(),
+            paid: 0,
+            union: self.belt.ruling == Case::Passenger,
+        };
+        if s.left()
+            .iter()
+            .zip(ticket.cargo)
+            .zip(self.belt.left)
+            .any(|((&n, load), total)| n + load != total)
+        {
+            return None;
+        }
+        self.closed = s.run;
+        self.last = None;
+        self.belt.left = s.left();
+        for (i, n) in ticket.cargo.iter().enumerate() {
+            if *n > 0 {
+                self.belt.clues |= 1 << i;
+            }
+        }
+        if self.belt.left == [0; 4] {
+            self.belt.sector = self.belt.sector.saturating_add(1);
+            self.belt.left = RESERVES;
+        }
+        ticket.paid = self.credit(ticket.gross());
+        self.belt.ticket = Some(ticket);
+        Some(ticket)
+    }
+    pub fn file_case(&mut self, ruling: Case) -> bool {
+        if !self.belt.ready() || ruling == Case::Open {
+            return false;
+        }
+        self.belt.ruling = ruling;
+        if ruling == Case::Company {
+            self.credit(BUYOUT);
+        }
+        true
+    }
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON5\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n",
+            "NOON6\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -213,7 +263,8 @@ impl Payroll {
             self.returns,
             u8::from(self.meal),
             self.book.encode(),
-            self.last.map_or_else(|| "0".into(), Appraisal::encode)
+            self.last.map_or_else(|| "0".into(), Appraisal::encode),
+            self.belt.encode()
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
@@ -224,14 +275,14 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             "NOON1" => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            "NOON2" | "NOON3" | "NOON4" | "NOON5" => (
+            "NOON2" | "NOON3" | "NOON4" | "NOON5" | "NOON6" => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
             ),
             _ => return None,
         };
-        let (returns, meal) = if matches!(version, "NOON4" | "NOON5") {
+        let (returns, meal) = if matches!(version, "NOON4" | "NOON5" | "NOON6") {
             (
                 f.next()?.parse::<u64>().ok()?,
                 match f.next()? {
@@ -243,13 +294,13 @@ impl Payroll {
         } else {
             (0, false)
         };
-        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5");
+        let has_book = matches!(version, "NOON3" | "NOON4" | "NOON5" | "NOON6");
         let book = if has_book {
             Logbook::decode(&mut f)?
         } else {
             Logbook::default()
         };
-        let last = if version == "NOON5" {
+        let last = if matches!(version, "NOON5" | "NOON6") {
             match f.next()? {
                 "0" => None,
                 "1" if closed > 0 => Some(Appraisal::decode(&mut f)?),
@@ -258,7 +309,13 @@ impl Payroll {
         } else {
             None
         };
+        let belt = if version == "NOON6" {
+            Belt::decode(&mut f)?
+        } else {
+            Belt::default()
+        };
         (cash >= 0
+            && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
             && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
             && site.index() < 3
             && debt >= 0
@@ -269,6 +326,7 @@ impl Payroll {
             && f.next().is_none())
         .then_some(Self {
             last,
+            belt,
             returns,
             meal,
             cash: if has_book {
@@ -366,6 +424,7 @@ impl Payroll {
             slip.trophies = m.recovered.count_ones() as u8;
             slip.premium = gross - slip.gross();
         }
+        self.belt.ticket = None;
         self.last = Some(slip);
         Some(Receipt {
             lost,
