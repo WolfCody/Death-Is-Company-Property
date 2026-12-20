@@ -12,7 +12,13 @@ const HAIR: Color = [155, 59, 54, 255];
 const ROSE: Color = [241, 117, 101, 255];
 const PAPER: Color = [244, 202, 184, 255];
 
-fn portrait() -> Option<&'static [u8]> {
+// An alpha-only stencil for the terminal glass. Its colour always comes
+// from the same phosphor gradient as the rest of the background.
+const BUST: usize = 208;
+const TOP: usize = 27;
+const LEFT: usize = WIDTH - BUST + 2;
+
+fn silhouette() -> Option<&'static [u8]> {
     static IMAGE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
@@ -21,11 +27,11 @@ fn portrait() -> Option<&'static [u8]> {
             )))
             .read_info()
             .ok()?;
-            let mut data = vec![0; 224 * 233 * 3];
+            let mut data = vec![0; BUST * BUST];
             let info = png.next_frame(&mut data).ok()?;
-            (info.width == 224
-                && info.height == 233
-                && info.color_type == png::ColorType::Rgb
+            (info.width == BUST as u32
+                && info.height == BUST as u32
+                && info.color_type == png::ColorType::Grayscale
                 && info.bit_depth == png::BitDepth::Eight)
                 .then_some(data)
         })
@@ -33,25 +39,21 @@ fn portrait() -> Option<&'static [u8]> {
 }
 
 fn background(out: &mut [Color]) {
-    let image = portrait();
+    let mask = silhouette();
     for (i, pixel) in out.iter_mut().enumerate() {
         let (x, y) = (i % WIDTH, i / WIDTH);
         let scan = if y % 3 == 0 { 0.953 } else { 1. };
         let r = (64. + 78. * y as f32 / 216.) * (1. - 0.24 * (x as f32 / 240. - 1.).abs());
-        let mut c = [r, r * 0.119, r * 0.116];
-        if let Some(img) = image.filter(|_| x >= 256 && y >= 20) {
-            let off = ((y - 20) * 224 + x - 256) * 3;
-            let blend = ((x as f32 - 273.) / 58.).clamp(0., 1.);
-            for k in 0..3 {
-                let a = img[off + k] as f32;
-                let lit = a * 1.34 + if k == 0 { 12. } else { 3. };
-                c[k] += (lit - c[k]) * blend;
-            }
-        }
+        let ink = if x >= LEFT && y >= TOP {
+            mask.map_or(0., |m| f32::from(m[(y - TOP) * BUST + x - LEFT]) / 255.)
+        } else {
+            0.
+        };
+        let light = r * scan * (1. - 0.66 * ink);
         *pixel = [
-            (c[0] * scan) as u8,
-            (c[1] * scan) as u8,
-            (c[2] * scan) as u8,
+            light as u8,
+            (light * 0.119) as u8,
+            (light * 0.116) as u8,
             255,
         ];
     }
@@ -169,18 +171,26 @@ impl Terminal {
             p.fill(rect(r.x + 14, cy - 1, 3, 3), ink);
             p.text(r.x + 30, cy - 3, label, ink);
         }
-        p.text(321, 196, "WOLF   /   DZEK", CREAM);
-        for (x, y, dx, dy) in [
-            (308, 32, 1, 1),
-            (466, 32, -1, 1),
-            (308, 184, 1, -1),
-            (466, 184, -1, -1),
-        ] {
-            for i in 0..10 {
-                p.fill(rect((x + i * dx) as usize, y as usize, 1, 1), HAIR);
-                p.fill(rect(x as usize, (y + i * dy) as usize, 1, 1), HAIR);
-            }
-        }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow_is_tinted_by_the_background_and_clear_of_the_controls() {
+        let m = silhouette().expect("embedded Dzek stencil");
+        assert!(m.iter().any(|&a| a < 5) && m.iter().any(|&a| a > 250));
+        let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
+        background(&mut pixels);
+        let row = &pixels[100 * WIDTH..101 * WIDTH];
+        assert!(row[380][0] < row[295][0] / 2);
+        for y in 0..HEIGHT - TOP {
+            assert!(m[y * BUST..y * BUST + SETTINGS.x + SETTINGS.w - LEFT]
+                .iter()
+                .all(|&a| a < 20));
+        }
     }
 }
