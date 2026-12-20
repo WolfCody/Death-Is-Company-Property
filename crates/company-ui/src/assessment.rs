@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The clerk reads the closed receipt. Opening the ledger never settles a flight.
 use super::*;
-use company_game::{drill::shift::ITEMS, story::JOBS};
+use company_game::{
+    belt::{price, CONTACTS},
+    drill::shift::ITEMS,
+    story::JOBS,
+};
 
 const NAMES: [&str; ITEMS.len()] = ["ОБМОТКА", "ЗАМОК", "МОТОР", "КОНСЕРВЫ", "РЕЛЕ"];
 
@@ -13,6 +17,25 @@ impl Terminal {
             return [
                 "С ВОЗВРАЩЕНИЕМ, ДЖЕК.".into(),
                 format!("ПОДПИШИ АКТ {:02} / {} КР", book.done() + 1, job.price),
+            ];
+        }
+        if let Some(ticket) = self.payroll.belt.ticket {
+            let line = if self.payroll.belt.ready() {
+                "ДЖЕК, АКТ У ШТУРВАЛА."
+            } else if ticket.gross() == 0 {
+                "ВЕРНУЛСЯ ПУСТОЙ, ДЖЕК."
+            } else if ticket.cargo[3] > 0 {
+                "С ПАРОМА? ЕСТЬ ЗАПИСЬ."
+            } else {
+                "ДЖЕК, ВЗВЕСИЛА ГРУЗ."
+            };
+            return [
+                line.into(),
+                format!(
+                    "ГРУЗ {} / ТЕБЕ {} КР",
+                    ticket.gross(),
+                    ticket.gross() - ticket.paid
+                ),
             ];
         }
         let Some(r) = self.payroll.last else {
@@ -52,6 +75,59 @@ impl Terminal {
         c.text(16, 48, &a, 1, WHITE);
         c.text(16, 60, &b, 1, WHITE);
         let book = &self.payroll.book;
+        if let Some(ticket) = self.payroll.belt.ticket {
+            for (i, count) in ticket.cargo.into_iter().enumerate() {
+                let name = if i == 3 {
+                    "УТИЛЬ"
+                } else {
+                    CONTACTS[i].name
+                };
+                let unit = price(i, ticket.union);
+                c.text(
+                    16,
+                    74 + 11 * i,
+                    &format!(
+                        "{name:<9} {count} X {unit:>3}         {:>4} КР",
+                        i64::from(count) * unit
+                    ),
+                    1,
+                    if count == 0 { MUTED } else { WHITE },
+                );
+            }
+            c.text(
+                16,
+                119,
+                &format!(
+                    "В ДОЛГ {} КР / НА СЧЁТ +{} КР",
+                    ticket.paid,
+                    ticket.gross() - ticket.paid
+                ),
+                1,
+                AMBER,
+            );
+            c.fill(rect(16, 130, 328, 1), EDGE);
+            let findings = [
+                "ЖЕЛЕЗО / КЛЕЙМО ВЛ. ШЕСТАЯ СМЕНА.",
+                "ЛЁД / ВНУТРИ СЛЫШНО ЧЬЁ-ТО ДЫХАНИЕ.",
+                "КОБАЛЬТ / НЕ СНИМАЙ НОГУ С ВЕСОВ.",
+                "ПАРОМ / ВАРЯ ЛАПИНА. ЧИСЛИТСЯ ТАРОЙ.",
+            ];
+            for (i, line) in findings.iter().enumerate() {
+                let y = 134 + 12 * i;
+                if self.payroll.belt.clues & (1 << i) != 0 {
+                    c.text(16, y, line, 1, TEAL);
+                } else {
+                    c.text(
+                        16,
+                        y,
+                        &format!("{} / НУЖЕН ОБРАЗЕЦ", CONTACTS[i].name),
+                        1,
+                        MUTED,
+                    );
+                }
+            }
+            return;
+        }
         let mut y = 76;
         let mut row = |title: &str, value: i64| {
             c.text(16, y, title, 1, WHITE);

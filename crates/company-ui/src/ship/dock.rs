@@ -24,7 +24,15 @@ fn unit(a: Point) -> Point {
 impl Hull {
     // Sweep a tapered profile along any strut. A single face ring also makes
     // a good hollow structural tube, without drawing any hidden end caps.
-    fn sleeve(&mut self, a: Point, b: Point, r: [f32; 2], sides: usize, c: Paint, m: u8) {
+    pub(super) fn sleeve(
+        &mut self,
+        a: Point,
+        b: Point,
+        r: [f32; 2],
+        sides: usize,
+        c: Paint,
+        m: u8,
+    ) {
         let d = unit(std::array::from_fn(|i| b[i] - a[i]));
         let u = unit(cross(
             d,
@@ -48,7 +56,7 @@ impl Hull {
             head = tail;
         }
     }
-    fn pipe(&mut self, a: Point, b: Point, r: f32, c: Paint, m: u8) {
+    pub(super) fn pipe(&mut self, a: Point, b: Point, r: f32, c: Paint, m: u8) {
         self.sleeve(a, b, [r, r], 6, c, m);
     }
     fn oval(&mut self, p: Point, r: Point, c: Paint, m: u8) {
@@ -67,7 +75,15 @@ impl Hull {
             }
         }
     }
-    fn arch(&mut self, [x, y, z]: Point, r: f32, thick: f32, c: Paint, m: u8, span: [f32; 2]) {
+    pub(super) fn arch(
+        &mut self,
+        [x, y, z]: Point,
+        r: f32,
+        thick: f32,
+        c: Paint,
+        m: u8,
+        span: [f32; 2],
+    ) {
         let point = |a: f32| [x + r * a.cos(), y, z + r * a.sin()];
         let mut prev = point(span[0]);
         for i in 1..=30 {

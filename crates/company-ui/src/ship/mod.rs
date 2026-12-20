@@ -1,7 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PT-6. One view of the campaign log, wallet, radio and work orders.
 mod geometry;
+mod helm;
 mod port;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    Deck,
+    Dock,
+    Belt,
+}
+impl Scene {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    pub fn hull(self) -> Hull {
+        match self {
+            Self::Deck => Hull::default(),
+            Self::Dock => Hull::dock(),
+            Self::Belt => Hull::belt(),
+        }
+    }
+}
 use super::{
     hud::{self, Paint},
     rect, Deck, Flight, RadioPage, Rect, Screen, Terminal, AMBER, BLACK, MUTED, RED, TEAL, WHITE,
@@ -12,6 +32,7 @@ use company_game::{
     story::POSTS,
 };
 pub use geometry::Hull;
+pub use helm::Signal;
 
 const EXIT: Rect = rect(9, 8, 88, 33);
 const PRIMARY: Rect = rect(333, 164, 137, 43);
@@ -22,6 +43,7 @@ const STICK: [f32; 2] = [60., 158.];
 enum Action {
     Exit,
     Enter,
+    Helm,
     Dispatch,
     Page(Deck),
     Meal,
@@ -37,9 +59,16 @@ pub struct Ship {
     look: Option<(i32, [f32; 2])>,
     press: Option<(i32, Option<Port>, Key)>,
     denied: bool,
+    helm: Option<helm::Helm>,
 }
 impl Ship {
+    pub fn take_signal(&mut self) -> Option<Signal> {
+        self.helm.as_mut()?.signal.take()
+    }
     pub fn camera(&self) -> Camera {
+        if let Some(h) = &self.helm {
+            return h.camera();
+        }
         Camera {
             x: self.walk.position.x,
             y: self.walk.position.y,
@@ -49,12 +78,32 @@ impl Ship {
             roll: 0.,
         }
     }
+    pub fn scene(&self) -> Scene {
+        if self.helm.is_some() {
+            Scene::Belt
+        } else if self.walk.is_dock() {
+            Scene::Dock
+        } else {
+            Scene::Deck
+        }
+    }
+    pub fn flags(&self, t: &Terminal) -> u8 {
+        if let Some(h) = &self.helm {
+            return h.depleted(t);
+        }
+        Self::links(t)
+    }
     pub fn links(t: &Terminal) -> u8 {
         POSTS.iter().enumerate().fold(0, |mask, (i, (number, _))| {
             mask | (u8::from(t.payroll.book.kept(*number)) << i)
         })
     }
     pub fn sync(&mut self, screen: Screen) {
+        if matches!(screen, Screen::Orbit | Screen::Recall | Screen::Helm) {
+            self.helm.get_or_insert_with(helm::Helm::default).paused = screen == Screen::Recall;
+            return;
+        }
+        self.helm = None;
         match screen {
             Screen::Dock if !self.walk.is_dock() => {
                 self.cancel();
@@ -91,6 +140,7 @@ impl Ship {
         };
         let (action, label) = match port {
             Some(Bridge) => {
+                keys[3] = Some(Key(rect(319, 78, 100, 36), Helm, "В ПОЯС >"));
                 keys[2] = Some(Key(SECOND, Page(Deck::Guns), "ОРУЖЕЙНАЯ"));
                 (
                     Page(story),
@@ -144,12 +194,19 @@ impl Ship {
         })
     }
     pub fn cancel(&mut self) {
+        if let Some(h) = &mut self.helm {
+            h.cancel();
+        }
         self.stick = None;
         self.look = None;
         self.press = None;
         self.denied = false;
     }
     pub fn tick(&mut self) -> bool {
+        if let Some(h) = &mut self.helm {
+            h.tick();
+            return false;
+        }
         let step = self.walk.tick(self.stick.map_or([0., 0.], |(_, v)| v));
         if self.walk.nearest() != Some(Port::Mess) {
             self.denied = false;
@@ -158,6 +215,10 @@ impl Ship {
     }
     pub fn down(&mut self, t: &Terminal, id: i32, p: [f32; 2]) {
         if !(0. ..hud::WIDTH as f32).contains(&p[0]) || !(0. ..hud::HEIGHT as f32).contains(&p[1]) {
+            return;
+        }
+        if let Some(h) = &mut self.helm {
+            h.down(t, id, p);
             return;
         }
         if let Some(k) = self.hit(t, p) {
@@ -179,6 +240,10 @@ impl Ship {
         if !p.into_iter().all(f32::is_finite) {
             return;
         }
+        if let Some(h) = &mut self.helm {
+            h.moved(id, p, scale);
+            return;
+        }
         if let Some((_, v)) = self.stick.as_mut().filter(|(who, _)| *who == id) {
             *v = Self::axis(p);
         }
@@ -189,6 +254,10 @@ impl Ship {
         }
     }
     pub fn up(&mut self, t: &mut Terminal, id: i32, p: [f32; 2]) {
+        if let Some(h) = &mut self.helm {
+            h.up(t, id, p);
+            return;
+        }
         if self.look.is_some_and(|(owner, _)| owner == id) {
             self.look = None;
         }
@@ -207,6 +276,9 @@ impl Ship {
         match k.1 {
             Action::Exit => {
                 t.back();
+            }
+            Action::Helm => {
+                t.screen = Screen::Helm;
             }
             Action::Enter => {
                 t.from_ship = true;
@@ -244,6 +316,10 @@ impl Ship {
             return;
         }
         let mut p = Paint(pixels);
+        if let Some(h) = &self.helm {
+            h.overlay(t, &mut p);
+            return;
+        }
         if self.walk.is_dock() {
             self.dock_hud(t, &mut p);
         } else {
@@ -351,7 +427,7 @@ impl Ship {
                 Some(Port::Hatch) => "ШЛЮЗ / ПРОВЕРИТЬ НАРЯД".into(),
                 Some(Port::Radio) => "БОРТОВАЯ СВЯЗЬ".into(),
                 _ if t.planned.is_some() => "К ШЛЮЗУ / ЖЁЛТАЯ МЕТКА".into(),
-                Some(Port::Bridge) => "ПТ-6 / ПОЛСТАВКИ".into(),
+                Some(Port::Bridge) => "ДОБЫЧА РУДЫ / В ПОЯС >".into(),
                 Some(Port::Winch) => "ЛЕБЁДКА / ТРЮМ СВОБОДЕН".into(),
                 _ => "ПРОВЕДИ СПРАВА ДЛЯ ОБЗОРА".into(),
             }

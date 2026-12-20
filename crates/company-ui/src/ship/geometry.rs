@@ -3,6 +3,8 @@
 use company_game::ship::{fixtures, Port};
 #[path = "dock.rs"]
 mod dock;
+#[path = "field.rs"]
+mod field;
 type Point = [f32; 3];
 type Paint = [u8; 3];
 pub struct Quad {

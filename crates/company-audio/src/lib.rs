@@ -19,6 +19,7 @@ const STEPS: [&[u8]; 6] = [
 ];
 
 struct Bank {
+    cabin: [StaticSoundData; 5],
     rifle: StaticSoundData,
     pm: [StaticSoundData; 4],
     steps: [StaticSoundData; 6],
@@ -43,6 +44,7 @@ fn load() -> Result<&'static Bank, String> {
                 .try_into()
                 .map_err(|_| String::from("wrong number of footsteps"))?;
             Ok(Bank {
+                cabin: Cabin::ALL.map(cabin_sound),
                 rifle,
                 steps,
                 pm: std::array::from_fn(pm_sound),
@@ -97,6 +99,65 @@ fn pm_sound(kind: usize) -> StaticSoundData {
         slice: None,
     }
 }
+/// Short structure-borne sounds inside the cockpit. The engine, winch and
+/// cutter overlap on a 32-tick cadence. No external samples are needed.
+#[derive(Clone, Copy)]
+pub enum Cabin {
+    Drive,
+    Laser,
+    Reel,
+    Latch,
+    Hull,
+}
+impl Cabin {
+    const ALL: [Self; 5] = [
+        Self::Drive,
+        Self::Laser,
+        Self::Reel,
+        Self::Latch,
+        Self::Hull,
+    ];
+}
+
+fn cabin_sound(cue: Cabin) -> StaticSoundData {
+    let mut seed = 516_u32;
+    let mut low = 0.;
+    let frames = (0..RATE / 3)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = seed as f32 / u32::MAX as f32 * 2. - 1.;
+            low += (n - low) * 0.08;
+            let tone = |hz: f32| (t * std::f32::consts::TAU * hz).sin();
+            let fade = (t * 65.).min(1.) * ((1. / 3. - t) * 15.).min(1.);
+            let sample = match cue {
+                Cabin::Drive => 0.068 * tone(75.) + 0.045 * tone(112.5) + low * 0.18,
+                Cabin::Laser => {
+                    (0.09 * tone(375.) + 0.056 * tone(750.) + 0.03 * n) * (0.8 + 0.2 * tone(30.))
+                }
+                Cabin::Reel => {
+                    0.07 * tone(112.5) + (-50. * (t % 0.06667)).exp() * (low * 0.58 + n * 0.1)
+                }
+                Cabin::Latch => {
+                    0.14 * (tone(660.) + 0.7 * tone(990.)) * (-10. * t).exp()
+                        + low * 0.6 * (-35. * t).exp()
+                }
+                Cabin::Hull => {
+                    (0.42 * tone(145. - 175. * t) + 0.7 * low + 0.1 * n) * (-15. * t).exp()
+                }
+            };
+            let v = sample * fade;
+            kira::Frame { left: v, right: v }
+        })
+        .collect::<Vec<_>>();
+    StaticSoundData {
+        sample_rate: RATE as u32,
+        frames: frames.into(),
+        settings: Default::default(),
+        slice: None,
+    }
+}
+
 /// Cheap handles referencing shared decoded buffers; no file or decode during a shot.
 pub struct DrillBank {
     bank: &'static Bank,
@@ -112,6 +173,9 @@ impl DrillBank {
             previous: 3,
             step: 0,
         })
+    }
+    pub fn cabin(&self, cue: Cabin) -> StaticSoundData {
+        self.bank.cabin[cue as usize].clone()
     }
     pub fn pm_fire(&self) -> StaticSoundData {
         self.bank.pm[0].clone()
@@ -192,6 +256,9 @@ pub mod android {
                 AudioManager::<DefaultBackend>::new(settings).map_err(|e| e.to_string())?;
             Ok(Self { manager, bank })
         }
+        pub fn cabin(&mut self, cue: Cabin) {
+            let _ = self.manager.play(self.bank.cabin(cue));
+        }
         pub fn emit_hostile(&mut self, distance: f32, pan: f32, voice: u8) {
             let _ = self.manager.play(self.bank.hostile(distance, pan, voice));
         }
@@ -224,6 +291,16 @@ pub mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cabin_grains_have_headroom_and_fade() {
+        let bank = DrillBank::new().unwrap();
+        for cue in Cabin::ALL {
+            let clip = bank.cabin(cue);
+            assert!(clip.frames.iter().any(|v| v.left.abs() > 0.04));
+            assert!(clip.frames.iter().all(|v| v.left.abs() < 0.9));
+            assert!(clip.frames.last().unwrap().left.abs() < 0.001);
+        }
+    }
     #[test]
     fn pm_bank_is_finite_and_distinct() {
         let bank = DrillBank::new().unwrap();

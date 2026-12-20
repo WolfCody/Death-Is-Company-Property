@@ -1,4 +1,5 @@
 //! First contract loop: enter, scavenge, fight, extract, or accrue debt on death.
+pub mod belt;
 pub mod drill;
 mod drill_navigation;
 mod drill_squad;

@@ -140,7 +140,10 @@ impl AppUi {
     }
 
     fn walking(&self) -> bool {
-        matches!(self.terminal.screen(), Screen::Walk | Screen::Dock)
+        matches!(
+            self.terminal.screen(),
+            Screen::Walk | Screen::Dock | Screen::Helm | Screen::Orbit | Screen::Recall
+        )
     }
     fn active_scene(&self) -> bool {
         self.walking() || self.is_live_drill()
@@ -558,8 +561,8 @@ impl AppUi {
             self.scene.ship_fallback(
                 &mut self.pixels,
                 self.ship.camera(),
-                self.ship.walk.is_dock(),
-                company_ui::ship::Ship::links(&self.terminal),
+                self.ship.scene(),
+                self.ship.flags(&self.terminal),
             );
             self.ship.overlay(&self.terminal, &mut self.pixels);
             return;
@@ -675,8 +678,8 @@ impl GpuWindow {
             self.scene.ship(
                 viewport,
                 ui.ship.camera(),
-                ui.ship.walk.is_dock(),
-                company_ui::ship::Ship::links(&ui.terminal),
+                ui.ship.scene(),
+                ui.ship.flags(&ui.terminal),
                 RgbaLayer {
                     size: [hud::WIDTH as i32, hud::HEIGHT as i32],
                     pixels: &self.hud,
@@ -1042,7 +1045,11 @@ pub fn run(app: AndroidApp) {
                         log::warn!("COMPANY_SMOKE reload");
                     }
                 }
-                if ui.terminal.settings().sfx && !events.is_empty() && !audio_failed {
+                let cabin = ui.ship.take_signal();
+                if ui.terminal.settings().sfx
+                    && (!events.is_empty() || cabin.is_some())
+                    && !audio_failed
+                {
                     if audio.is_none() {
                         match Mixer::new() {
                             Ok(mixer) => audio = Some(mixer),
@@ -1053,6 +1060,17 @@ pub fn run(app: AndroidApp) {
                         }
                     }
                     if let Some(mixer) = &mut audio {
+                        if let Some(signal) = cabin {
+                            use company_audio::Cabin;
+                            use company_ui::ship::Signal;
+                            mixer.cabin(match signal {
+                                Signal::Burn => Cabin::Drive,
+                                Signal::Beam => Cabin::Laser,
+                                Signal::Winch => Cabin::Reel,
+                                Signal::Cargo => Cabin::Latch,
+                                Signal::Impact => Cabin::Hull,
+                            });
+                        }
                         mixer.emit(events.shot, events.reload, events.footsteps, pistol);
                         if let Some(shot) = events.hostile {
                             mixer.emit_hostile(shot.distance, shot.pan, shot.voice);
@@ -1323,6 +1341,79 @@ mod tests {
         assert_eq!(ui.terminal.screen(), Screen::Walk);
         assert!(ui.walking());
         ui
+    }
+
+    #[test]
+    fn fly_from_bridge_pause_mine_and_weigh_once() {
+        let mut ui = board();
+        tap(&mut ui, 400., 94.);
+        assert_eq!(ui.terminal.screen(), Screen::Helm);
+        tap(&mut ui, 130., 85.);
+        assert_eq!(ui.terminal.screen(), Screen::Orbit);
+        ui.frame(true);
+        assert!(ui.pixels.iter().all(|c| c[3] == 255));
+        tap(&mut ui, 410., 61.);
+        for _ in 0..900 {
+            ui.step();
+        }
+        edge(&mut ui, 5, [410., 184.], true);
+        for _ in 0..150 {
+            ui.step();
+        }
+        ui.back();
+        assert_eq!(ui.terminal.screen(), Screen::Recall);
+        for _ in 0..250 {
+            ui.step();
+        }
+        ui.back();
+        assert_eq!(ui.terminal.screen(), Screen::Orbit);
+        for _ in 0..250 {
+            ui.step();
+        }
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 410., 100.);
+        tap(&mut ui, 410., 185.);
+        assert_eq!(ui.terminal.screen(), Screen::Orbit);
+        for _ in 0..1000 {
+            ui.step();
+        }
+        tap(&mut ui, 410., 185.);
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.belt.ticket.unwrap().cargo, [1, 0, 0, 0]);
+        for _ in 0..2 {
+            tap(&mut ui, 400., 104.);
+            assert_eq!(
+                ui.terminal.screen(),
+                Screen::Bridge(company_ui::Deck::Appraisal)
+            );
+            ui.frame(true);
+            ui.back();
+            assert_eq!(ui.terminal.payroll.cash, 288);
+        }
+    }
+
+    #[test]
+    fn cutter_recall_discards_cargo_and_releases_controls() {
+        let mut ui = board();
+        let before = ui.terminal.payroll.encode();
+        tap(&mut ui, 400., 94.);
+        tap(&mut ui, 310., 85.);
+        tap(&mut ui, 410., 61.);
+        for _ in 0..750 {
+            ui.step();
+        }
+        edge(&mut ui, 5, [410., 184.], true);
+        for _ in 0..200 {
+            ui.step();
+        }
+        edge(&mut ui, 5, [410., 184.], false);
+        tap(&mut ui, 45., 20.);
+        assert_eq!(ui.terminal.screen(), Screen::Recall);
+        tap(&mut ui, 309., 187.);
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.encode(), before);
+        tap(&mut ui, 400., 185.);
+        assert_eq!(ui.terminal.screen(), Screen::Walk);
     }
 
     fn walk_deck(ui: &mut AppUi, x: f32, y: f32, ticks: usize) {
