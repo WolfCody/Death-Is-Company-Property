@@ -683,7 +683,7 @@ mod tests {
             stride: 1.2,
             flash: 0.,
             reload: 0.,
-            plates: [20., 32.],
+            plates: [20., 32., 32.],
             down: 0.,
             expedition: false,
             looted: false,

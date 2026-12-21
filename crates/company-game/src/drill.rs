@@ -549,16 +549,15 @@ impl Drill {
         self.squad.patient.vitality() as u8
     }
 
-    pub fn medical_telemetry(&self) -> [f32; 40] {
-        let mut out = [0.; 40];
+    pub fn medical_telemetry(&self) -> [f32; wolf_engine::trauma::MED_FIELDS] {
+        let mut out = [0.; wolf_engine::trauma::MED_FIELDS];
         self.squad.patient.write(&mut out);
         out
     }
 
     fn total_care_stock(&self) -> u16 {
-        self.medical_telemetry()[28..31]
-            .iter()
-            .map(|n| *n as u16)
+        (0..wolf_engine::trauma::KITS)
+            .map(|i| u16::from(self.squad.patient.stock(i)))
             .sum()
     }
 
@@ -972,7 +971,7 @@ mod tests {
     #[test]
     fn live_gu_n_test_uses_trauma_and_locks_hands_until_care_finishes() {
         let mut d = Drill::default();
-        d.squad.patient.wound(3, 24., 301);
+        d.squad.patient.impact_at(3, None, 24., 301);
         let before = d.medical_telemetry();
         assert!(before[10] > 0.);
         d.step(
@@ -1017,7 +1016,7 @@ mod tests {
             1. / 60.,
         );
         assert!(grounded.view().z > EYE);
-        grounded.squad.patient.wound(5, 80., 301);
+        grounded.squad.patient.impact_at(5, None, 80., 301);
         let mut injured = Drill::default();
         injured.squad.patient = grounded.squad.patient;
         run(

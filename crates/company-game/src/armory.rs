@@ -17,7 +17,7 @@ impl Title {
             Self::Weapon(Rifle) => 1920,
             Self::Weapon(Breaker) => 2220,
             Self::Weapon(Marksman) => 2520,
-            Self::Weapon(Plates | Ammo) => return None,
+            Self::Weapon(_) => return None,
         })
     }
 }
@@ -38,7 +38,7 @@ fn bit(gun: Supply) -> u8 {
         Supply::Carbine => 2,
         Supply::Marksman => 4,
         Supply::Breaker => 8,
-        Supply::Plates | Supply::Ammo => 0,
+        _ => 0,
     }
 }
 

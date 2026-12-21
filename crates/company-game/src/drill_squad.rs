@@ -222,7 +222,7 @@ pub struct Agent {
     pub stride: f32,
     pub flash: f32,
     pub reload: f32,
-    pub plates: [f32; 2],
+    pub plates: [f32; 3],
     pub health: u16,
     pub down: f32,
     pub looted: bool,
@@ -252,7 +252,7 @@ impl Agent {
             stride: 0.,
             flash: 0.,
             reload: 0.,
-            plates: [19., 36.],
+            plates: [19., 36., 36.],
             health: 65,
             down: 0.,
             looted: false,
@@ -286,14 +286,14 @@ impl Agent {
     fn interrupted(&self) -> bool {
         self.duck > 0. || self.reload > 0.
     }
-    fn receive(&mut self, raw: u16, head: bool, z: f32) -> u16 {
+    fn receive(&mut self, raw: u16, plate: Option<usize>) -> u16 {
         self.duck = 0.32;
         self.track = 0.;
         self.burst = 0;
-        if z < 0.74 {
+        let Some(plate) = plate else {
             return raw;
-        }
-        let plate = &mut self.plates[usize::from(!head)];
+        };
+        let plate = &mut self.plates[plate];
         let stopped = (*plate).min(raw as f32 * 0.57);
         *plate -= stopped;
         raw.saturating_sub(stopped.round() as u16).max(1)
@@ -459,34 +459,39 @@ impl Squad {
             a.waypoint = a.pos;
             a.mag = ARMS[i].1.magazine_capacity as u8;
             let (health, plates) = match i {
-                0 => (72, [19., 32.]),
-                1 => (48, [4., 12.]),
-                2 => (105, [32., 55.]),
-                _ => (65, [14., 24.]),
+                0 => (72, [19., 32., 32.]),
+                1 => (48, [4., 12., 12.]),
+                2 => (105, [32., 55., 55.]),
+                _ => (65, [14., 24., 24.]),
             };
             a.health = health;
             a.plates = plates;
         }
     }
 
-    pub(super) fn plate_hit(&mut self, id: u64, amount: u16, head: bool, z: f32) -> u16 {
-        self.team
-            .get_mut(id.wrapping_sub(FIRST) as usize)
-            .map_or(amount, |a| a.receive(amount, head, z))
-    }
-    pub(super) fn hit(&mut self, i: usize, amount: u16, z: f32) {
-        let head = z >= 0.77 + 0.75 * 0.72;
-        let damage = self.plate_hit(
-            FIRST + i as u64,
+    pub(super) fn hit(&mut self, i: usize, amount: u16, point: [f32; 3], dir: [f32; 3]) {
+        let guard = &mut self.team[i];
+        let head = point[2] >= 0.77 + 0.75 * 0.72;
+        let flat = Vec2::new(dir[0], dir[1]);
+        let axis = flat * (1. / flat.length().max(1e-6));
+        let side_offset = dot(diff(guard.eye(), Vec2::new(point[0], point[1])), side(axis)).abs();
+        let facing = dot(axis, guard.face);
+        let plate = if head && point[2] >= 1.405 && side_offset < 0.17 {
+            Some(0)
+        } else if (0.85..1.20).contains(&point[2]) && side_offset < 0.167 && facing.abs() >= 0.55 {
+            Some(if facing < 0. { 1 } else { 2 })
+        } else {
+            None
+        };
+        let damage = guard.receive(
             if head {
                 amount.saturating_mul(2)
             } else {
                 amount
             },
-            head,
-            z,
+            plate,
         );
-        self.team[i].health = self.team[i].health.saturating_sub(damage);
+        guard.health = guard.health.saturating_sub(damage);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -841,13 +846,35 @@ mod tests {
     #[test]
     fn depleted_plate_exposes_body_and_preserves_helmet() {
         let mut drill = Squad::default();
-        let protected = drill.plate_hit(FIRST, 25, false, 1.09);
+        let protected = drill.team[0].receive(25, Some(1));
         for _ in 0..5 {
-            drill.plate_hit(FIRST, 25, false, 1.09);
+            drill.team[0].receive(25, Some(1));
         }
-        assert!(drill.plate_hit(FIRST, 25, false, 1.09) > protected);
-        assert_eq!(drill.team[0].plates[0], 19.);
+        assert!(drill.team[0].receive(25, Some(1)) > protected);
+        assert_eq!(drill.team[0].plates, [19., 0., 36.]);
         assert_eq!(drill.team[1].plates[1], 36.);
+    }
+
+    #[test]
+    fn guard_gear_does_not_cover_side_or_low_hits() {
+        let mut squad = Squad::default();
+        let g = &mut squad.team[0];
+        g.face = Vec2::new(0., 1.);
+        let eye = g.eye();
+        let initial = g.plates;
+        for (z, dir, worn) in [
+            (1.11, [0., -1., 0.], Some(1)),
+            (1.11, [0., 1., 0.], Some(2)),
+            (1.11, [1., 0., 0.], None),
+            (0.81, [0., -1., 0.], None),
+            (1.47, [0., -1., 0.], Some(0)),
+        ] {
+            let mut test = squad;
+            test.hit(0, 12, [eye.x, eye.y, z], dir);
+            for (i, &value) in test.team[0].plates.iter().enumerate() {
+                assert_eq!(value < initial[i], worn == Some(i));
+            }
+        }
     }
 
     #[test]

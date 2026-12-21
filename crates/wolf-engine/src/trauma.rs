@@ -1,16 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! GuNTest-only wound simulation. All quantities are fictional game points.
-//! Never serialized or copied to the campaign Hero.
+//! Per-sortie trauma, supplies, and armour. Effects and quantities are fictional game mechanics.
 pub const PARTS: usize = 7;
 pub const HEAD: usize = 0;
 pub const CHEST: usize = 1;
-const CORE: usize = 2;
+pub const CORE: usize = 2;
 pub const LEFT_ARM: usize = 3;
 pub const RIGHT_ARM: usize = 4;
 pub const LEFT_LEG: usize = 5;
 pub const RIGHT_LEG: usize = 6;
 const CAP: [f32; PARTS] = [38., 85., 64., 46., 46., 58., 58.];
-const DURATION: [f32; 3] = [1.65, 2.35, 1.15];
+pub const KITS: usize = 5;
+pub const MED_FIELDS: usize = 46;
+const DURATION: [f32; KITS] = [1.65, 2.35, 1.15, 0.95, 1.05];
+const MAX_STOCK: [u8; KITS] = [12, 6, 6, 4, 4];
+const ARMOUR_CAP: [f32; 3] = [53., 108., 108.];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plate {
+    Helmet,
+    Front,
+    Back,
+}
+
+impl Plate {
+    const fn covers(self, part: usize) -> bool {
+        match self {
+            Self::Helmet => part == HEAD,
+            Self::Front | Self::Back => part == CHEST,
+        }
+    }
+
+    const fn feedback(self) -> f32 {
+        (self as u8 + 1) as f32
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Action {
@@ -25,18 +48,20 @@ pub struct Condition {
     tissue: [f32; PARTS],
     leak: [f32; PARTS],
     fractured: [bool; PARTS],
-    // The helmet and the ceramic vest wear separately.
-    armour: [f32; 2],
+    armour: [f32; 3],
+    last_plate: Option<Plate>,
     blood: f32,
     pain: f32,
     shock: f32,
     breath: f32,
     relief: f32,
+    adrenaline: f32,
+    clot_support: f32,
     pulse: f32,
     phase: f32,
     strained: bool,
     fed: bool,
-    kit: [u8; 3],
+    kit: [u8; KITS],
     action: Option<Action>,
     impact: f32,
     last_part: usize,
@@ -48,17 +73,20 @@ impl Default for Condition {
             tissue: CAP,
             leak: [0.; PARTS],
             fractured: [false; PARTS],
-            armour: [35., 72.],
+            armour: [35., 72., 72.],
+            last_plate: None,
             blood: 100.,
             pain: 0.,
             shock: 0.,
             breath: 100.,
             relief: 0.,
+            adrenaline: 0.,
+            clot_support: 0.,
             pulse: 68.,
             phase: 0.,
             strained: false,
             fed: false,
-            kit: [4, 2, 2],
+            kit: [4, 2, 2, 0, 0],
             action: None,
             impact: 0.,
             last_part: CHEST,
@@ -86,10 +114,35 @@ impl Condition {
 
     /// Single-use dock kit. Does not heal wounds or stop bleeding.
     pub fn reinforce(&mut self) {
-        self.armour[0] += 18.;
-        self.armour[1] += 36.;
+        self.armour = ARMOUR_CAP;
     }
-    pub fn wound(&mut self, part: usize, force: f32, source: u64) {
+
+    pub fn stock(&self, kit: usize) -> u8 {
+        self.kit.get(kit).copied().unwrap_or(0)
+    }
+
+    pub fn restock_room(&self, kit: usize) -> u8 {
+        MAX_STOCK.get(kit).map_or(0, |&cap| cap - self.stock(kit))
+    }
+
+    pub fn restock(&mut self, kit: usize, count: u8) {
+        let added = count.min(self.restock_room(kit));
+        if let Some(stock) = self.kit.get_mut(kit) {
+            *stock += added;
+        }
+    }
+
+    #[cfg(test)]
+    fn wound(&mut self, part: usize, force: f32, source: u64) {
+        let plate = match part {
+            HEAD => Some(Plate::Helmet),
+            CHEST => Some(Plate::Front),
+            _ => None,
+        };
+        self.impact_at(part, plate, force, source);
+    }
+
+    pub fn impact_at(&mut self, part: usize, plate: Option<Plate>, force: f32, source: u64) {
         if part >= PARTS || !force.is_finite() || force <= 0. || self.vitality() == 0 {
             return;
         }
@@ -97,11 +150,13 @@ impl Condition {
         self.impact = 1.;
         self.last_part = part;
         self.last_source = source;
+        self.last_plate = plate.filter(|p| p.covers(part) && self.armour[*p as usize] > 0.);
         let mut through = force;
-        if part <= CHEST {
-            let absorbed = self.armour[part].min(force * 0.78);
-            self.armour[part] -= absorbed;
-            through -= absorbed;
+        if let Some(plate) = self.last_plate {
+            let durability = &mut self.armour[plate as usize];
+            let blocked = durability.min(force * 0.92);
+            *durability -= blocked;
+            through -= blocked;
         }
         self.tissue[part] = (self.tissue[part] - through).max(0.);
         if through > 6. {
@@ -112,7 +167,7 @@ impl Condition {
             self.fractured[part] = true;
         }
         self.pain = (self.pain + through * 1.08).min(100.);
-        self.shock = (self.shock + force * 1.5).min(100.);
+        self.shock = (self.shock + through * 1.5 + (force - through) * 0.35).min(100.);
         self.breath = (self.breath - through * if part == CHEST { 1.7 } else { 0.48 }).max(0.);
     }
     pub fn source(&self) -> u64 {
@@ -126,12 +181,18 @@ impl Condition {
     }
     fn can_use(&self, part: usize, kit: usize) -> bool {
         part < PARTS
-            && kit < 3
+            && kit < KITS
             && self.kit[kit] > 0
             && match kit {
                 0 => self.leak[part] > 0.,
                 1 => self.fractured[part],
-                _ => self.pain > 3. && self.relief < 1.,
+                2 => self.pain > 3. && self.relief < 1.,
+                3 => {
+                    self.adrenaline <= 0.
+                        && (self.pain > 3. || self.breath < 92. || self.shock > 5.)
+                }
+                4 => self.clot_support <= 0. && self.leak.iter().any(|&v| v > 0.),
+                _ => false,
             }
     }
     /// Positive commands select a kit and body zone. No item is debited until completion.
@@ -156,7 +217,14 @@ impl Condition {
         }
     }
     fn active_pain(&self) -> f32 {
-        self.pain * if self.relief > 0. { 0.25 } else { 1. }
+        self.pain
+            * if self.relief > 0. {
+                0.25
+            } else if self.adrenaline > 0. {
+                0.5
+            } else {
+                1.
+            }
     }
     fn loss(&self, index: usize) -> f32 {
         1. - self.tissue[index] / CAP[index] + if self.fractured[index] { 0.6 } else { 0. }
@@ -216,7 +284,11 @@ impl Condition {
             return;
         }
         let rate = self.leak.iter().sum::<f32>();
-        self.blood = (self.blood - dt * rate * if running { 1.42 } else { 1. }).max(0.);
+        let suppressed = dt.min(self.clot_support);
+        let loss = rate * (dt - suppressed * 0.70);
+        self.blood = (self.blood - loss * if running { 1.42 } else { 1. }).max(0.);
+        self.clot_support = (self.clot_support - dt).max(0.);
+        self.adrenaline = (self.adrenaline - dt).max(0.);
         self.impact = (self.impact - dt * 2.4).max(0.);
         self.shock = (self.shock - dt * 6.0).max(0.);
         self.relief = (self.relief - dt).max(0.);
@@ -237,7 +309,8 @@ impl Condition {
             + self.active_pain() * 0.24
             + (100. - self.blood) * 0.62
             + (100. - self.breath) * 0.51
-            + if running { 32. } else { 0. };
+            + if running { 32. } else { 0. }
+            + if self.adrenaline > 0. { 18. } else { 0. };
         let target = drive.min(188.);
         let gain = if target > self.pulse { 0.94 } else { 0.24 };
         self.pulse += (target - self.pulse) * (dt * gain).min(1.);
@@ -249,7 +322,13 @@ impl Condition {
                 match a.kit {
                     0 => self.leak[a.part] = 0.,
                     1 => self.fractured[a.part] = false,
-                    _ => self.relief = 28.,
+                    2 => self.relief = 28.,
+                    3 => {
+                        self.adrenaline = 14.;
+                        self.breath = (self.breath + 28.).min(100.);
+                    }
+                    4 => self.clot_support = 24.,
+                    _ => unreachable!("validated treatment kit"),
                 }
                 self.action = None;
             }
@@ -257,15 +336,15 @@ impl Condition {
     }
 
     /// Seven normalized parts, leak rates, fractures, armour, systemic values and care.
-    pub fn write(&self, out: &mut [f32; 40]) {
+    pub fn write(&self, out: &mut [f32; MED_FIELDS]) {
         for i in 0..PARTS {
             out[i] = self.tissue[i] / CAP[i];
             out[7 + i] = self.leak[i];
             out[14 + i] = self.fractured[i] as u8 as f32;
         }
         out[21..].copy_from_slice(&[
-            self.armour[0] / 35.,
-            self.armour[1] / 72.,
+            self.armour[0] / ARMOUR_CAP[0],
+            self.armour[1] / ARMOUR_CAP[1],
             self.blood,
             self.active_pain(),
             self.shock,
@@ -283,6 +362,12 @@ impl Condition {
             self.vitality() as f32,
             self.movement(),
             self.tremor(),
+            self.armour[2] / ARMOUR_CAP[2],
+            self.kit[3] as f32,
+            self.kit[4] as f32,
+            self.adrenaline,
+            self.clot_support,
+            self.last_plate.map_or(0., Plate::feedback),
         ]);
     }
 }
@@ -304,6 +389,71 @@ mod tests {
         assert_eq!(p.vitality(), 0);
         assert_eq!(p.tissue[CORE], CAP[CORE]);
     }
+    #[test]
+    fn only_the_equipped_surface_absorbs_damage() {
+        let pristine = Condition::default();
+        for (part, plate, worn) in [
+            (HEAD, Some(Plate::Helmet), Some(0)),
+            (CHEST, Some(Plate::Front), Some(1)),
+            (CHEST, Some(Plate::Back), Some(2)),
+            (HEAD, None, None),
+            (CHEST, None, None),
+            (CORE, Some(Plate::Front), None),
+            (LEFT_ARM, Some(Plate::Front), None),
+            (RIGHT_LEG, Some(Plate::Back), None),
+        ] {
+            let mut p = pristine;
+            p.impact_at(part, plate, 18., 1);
+            for i in 0..p.armour.len() {
+                assert_eq!(p.armour[i] < pristine.armour[i], worn == Some(i));
+            }
+            assert_eq!(p.leak[part] > 0., worn.is_none());
+            assert_eq!(p.last_plate.is_some(), worn.is_some());
+        }
+        let mut worn = pristine;
+        worn.armour[2] = 0.;
+        worn.impact_at(CHEST, Some(Plate::Back), 18., 1);
+        assert_eq!(worn.tissue[CHEST], CAP[CHEST] - 18.);
+        assert_eq!(worn.armour[1], pristine.armour[1]);
+    }
+
+    #[test]
+    fn injectors_are_finite_and_neither_heals_tissue_or_replaces_blood() {
+        let mut p = Condition::default();
+        p.restock(3, 10);
+        p.restock(4, 1);
+        assert_eq!(p.stock(3), 4);
+        p.request(1 + 4 * PARTS as i32);
+        assert!(!p.treating(), "no bleed yet");
+        p.impact_at(LEFT_LEG, None, 24., 1);
+        let tissue = p.tissue;
+        let wounds = p.leak;
+        p.request(1 + 3 * PARTS as i32);
+        p.step(0.4, false);
+        p.cancel();
+        assert_eq!(p.stock(3), 4);
+        p.request(1 + 3 * PARTS as i32);
+        p.step(1., false);
+        assert_eq!(p.stock(3), 3);
+        assert!(p.active_pain() < p.pain);
+        assert!(!p.can_run(), "stimulant does not fix a fracture");
+        p.request(1 + 3 * PARTS as i32);
+        assert!(!p.treating(), "effect cannot be stacked");
+        p.request(1 + 4 * PARTS as i32);
+        p.step(1.1, false);
+        assert_eq!(p.stock(4), 0);
+        let blood = p.blood;
+        p.step(1., false);
+        assert!((blood - p.blood - 0.30 * wounds[LEFT_LEG]).abs() < 0.0001);
+        p.step(24., false);
+        assert_eq!((p.adrenaline, p.clot_support), (0., 0.));
+        let blood = p.blood;
+        p.step(1., false);
+        assert!((blood - p.blood - wounds[LEFT_LEG]).abs() < 0.0001);
+        assert_eq!((p.tissue, p.leak), (tissue, wounds));
+        assert!(p.fractured[LEFT_LEG]);
+    }
+
     #[test]
     fn stabilizing_does_not_replace_blood_or_regrow_limb() {
         let mut p = Condition::default();

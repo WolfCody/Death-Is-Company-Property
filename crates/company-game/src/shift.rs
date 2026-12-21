@@ -622,17 +622,37 @@ pub enum Supply {
     Plates,
     Ammo,
     Breaker,
+    Wraps,
+    Splints,
+    Relief,
+    Epinephrine,
+    Tranexamic,
 }
 impl Supply {
     pub const GUNS: [Self; 4] = [Self::Rifle, Self::Carbine, Self::Marksman, Self::Breaker];
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::Rifle,
         Self::Carbine,
         Self::Marksman,
         Self::Plates,
         Self::Ammo,
         Self::Breaker,
+        Self::Wraps,
+        Self::Splints,
+        Self::Relief,
+        Self::Epinephrine,
+        Self::Tranexamic,
     ];
+    pub const fn medical_pack(self) -> Option<(usize, u8)> {
+        match self {
+            Self::Wraps => Some((0, 2)),
+            Self::Splints => Some((1, 2)),
+            Self::Relief => Some((2, 2)),
+            Self::Epinephrine => Some((3, 1)),
+            Self::Tranexamic => Some((4, 1)),
+            _ => None,
+        }
+    }
     pub fn offer(self) -> (&'static str, i64) {
         match self {
             Self::Rifle => ("WF516", 160),
@@ -641,6 +661,11 @@ impl Supply {
             Self::Plates => ("ARMOR", 90),
             Self::Ammo => ("AMMO", 35),
             Self::Breaker => ("VK8", 185),
+            Self::Wraps => ("WRAP", 16),
+            Self::Splints => ("SPLINT", 24),
+            Self::Relief => ("RELIEF", 22),
+            Self::Epinephrine => ("EPI", 30),
+            Self::Tranexamic => ("TXA", 35),
         }
     }
 }
@@ -659,6 +684,9 @@ impl Drill {
         (self.action() == Some(Action::Dock)).then(|| self.shift.as_ref().unwrap().balance)
     }
     pub fn supplied(&self, item: Supply) -> bool {
+        if let Some((kit, count)) = item.medical_pack() {
+            return self.squad.patient.restock_room(kit) < count;
+        }
         self.shift.as_ref().is_some_and(|m| {
             m.bought & (1 << item as u8) != 0
                 || (matches!(
@@ -666,6 +694,10 @@ impl Drill {
                     Supply::Rifle | Supply::Carbine | Supply::Marksman | Supply::Breaker
                 ) && m.rifle.is_some())
         })
+    }
+    pub fn medical_stock(&self, item: Supply) -> Option<u8> {
+        item.medical_pack()
+            .map(|(kit, _)| self.squad.patient.stock(kit))
     }
     pub fn issue_cost(&self, item: Supply) -> i64 {
         self.shift
@@ -679,6 +711,10 @@ impl Drill {
         }
         let m = self.shift.as_mut().unwrap();
         m.balance -= price;
+        if let Some((kit, count)) = item.medical_pack() {
+            self.squad.patient.restock(kit, count);
+            return true;
+        }
         m.bought |= 1 << item as u8;
         match item {
             Supply::Rifle | Supply::Carbine | Supply::Marksman | Supply::Breaker => {
@@ -695,6 +731,7 @@ impl Drill {
             Supply::Ammo => self
                 .weapon
                 .add_reserve(m.rifle.map_or(16, |i| 2 * ARMS[i].1.magazine_capacity)),
+            _ => unreachable!("medical orders are handled before one-time gear"),
         }
         true
     }
@@ -946,6 +983,33 @@ mod tests {
         }
     }
     #[test]
+    fn dock_medicine_is_repeatable_but_capped_and_charged_only_on_success() {
+        let mut pay = Payroll {
+            cash: 200,
+            ..Default::default()
+        };
+        let mut d = pay.launch();
+        assert!(d.buy(Supply::Tranexamic));
+        assert_eq!(d.dock_balance(), Some(165));
+        for stock in [6, 8, 10, 12] {
+            assert!(d.buy(Supply::Wraps));
+            assert_eq!(d.medical_stock(Supply::Wraps), Some(stock));
+        }
+        assert!(!d.buy(Supply::Wraps));
+        for stock in [1, 2, 3] {
+            assert!(d.buy(Supply::Epinephrine));
+            assert_eq!(d.medical_stock(Supply::Epinephrine), Some(stock));
+        }
+        assert!(!d.buy(Supply::Epinephrine));
+        assert_eq!(d.dock_balance(), Some(11));
+        d.player.position = ITEMS[0].pos;
+        assert!(!d.buy(Supply::Tranexamic));
+        d.player.position = SPAWN;
+        d.interact();
+        assert_eq!(pay.settle(&d).unwrap().expenses, 189);
+        assert_eq!(pay.cash, 11);
+    }
+    #[test]
     fn dock_issues_once_and_settles_on_death() {
         let mut pay = Payroll {
             cash: 285,
@@ -964,7 +1028,7 @@ mod tests {
         assert_eq!(d.ammo(), (30, 90));
         assert_eq!(d.dock_balance(), Some(0));
         assert!(pay.settle(&d).is_none());
-        d.squad.patient.wound(0, 1000., 1);
+        d.squad.patient.impact_at(0, None, 1000., 1);
         assert!(!d.buy(Supply::Ammo));
         assert!(pay.settle(&d).unwrap().lost);
         assert_eq!((pay.cash, pay.debt), (0, 450));
@@ -1069,7 +1133,7 @@ mod tests {
         assert_eq!(d.cargo(), 650);
         assert!(pay.settle(&d).is_none());
         for _ in 0..20 {
-            d.squad.patient.wound(0, 100., 1);
+            d.squad.patient.impact_at(0, None, 100., 1);
         }
         assert_eq!(d.health(), 0);
         assert!(pay.settle(&d).unwrap().lost);
@@ -1144,7 +1208,7 @@ mod voyage_tests {
             assert_eq!(d.weapon_name(), gun.offer().0);
             assert!(!d.buy(gun));
             assert!(!d.buy(Supply::Plates));
-            d.squad.patient.wound(0, 1000., 1);
+            d.squad.patient.impact_at(0, None, 1000., 1);
             let receipt = p.settle(&d).unwrap();
             assert!(receipt.lost);
             assert_eq!(receipt.expenses, 0);
@@ -1253,7 +1317,7 @@ mod voyage_tests {
         d.interact();
         assert_eq!(d.cargo(), 860);
         assert!(p.settle(&d).is_none());
-        d.squad.patient.wound(0, 1000., 1);
+        d.squad.patient.impact_at(0, None, 1000., 1);
         assert_eq!(p.settle(&d).unwrap().gross, 0);
         assert_eq!(p.book.serial(Flight::Vault), 1);
         let r = complete(&mut p, Flight::Vault);
@@ -1530,7 +1594,7 @@ mod voyage_tests {
             d.interact();
         }
         assert!(d.fulfilled());
-        d.squad.patient.wound(0, 1000., 1);
+        d.squad.patient.impact_at(0, None, 1000., 1);
         let r = pay.settle(&d).unwrap();
         assert!(r.lost && !r.fulfilled && r.expenses == 210);
         assert_eq!((pay.cash, pay.debt), (30, 450));
@@ -1559,7 +1623,7 @@ mod voyage_tests {
         }
         assert!((d.medical_telemetry()[26] - fasted.medical_telemetry()[26] - 2.5).abs() < 0.001);
         assert!(p.settle(&d).is_none() && p.meal);
-        d.squad.patient.wound(0, 1000., 1);
+        d.squad.patient.impact_at(0, None, 1000., 1);
         assert!(p.settle(&d).unwrap().lost);
         assert!(p.settle(&d).is_none());
         let p = Payroll::decode(&p.encode()).unwrap();
@@ -1623,7 +1687,7 @@ mod voyage_tests {
             assert_eq!(d.cargo(), expected);
             let mut fatal = d.clone();
             let mut alternate = p.clone();
-            fatal.squad.patient.wound(0, 1000., 1);
+            fatal.squad.patient.impact_at(0, None, 1000., 1);
             assert_eq!(alternate.settle(&fatal).unwrap().gross, 0);
             assert_eq!(alternate.debt, p.debt + 450);
             assert!(!alternate.last.unwrap().ore);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! World-space swept rounds. The camera selects a convergence point only.
 use super::*;
+use wolf_engine::trauma::{self, Plate};
 
 type Point = [f32; 3];
 const RANGE: f32 = 40.;
@@ -219,9 +220,14 @@ impl Drill {
         }
     }
 
-    // Intersect the moving body plane with this tick's swept path. The
-    // existing wound model distinguishes helmet, chest, abdomen and limbs.
-    fn player_crossing(&self, from: Point, dir: Point, limit: f32) -> Option<(f32, usize)> {
+    // Body zones and armour coverage are independent: not every hit in
+    // the head or chest zone actually crosses protective equipment.
+    fn player_crossing(
+        &self,
+        from: Point,
+        dir: Point,
+        limit: f32,
+    ) -> Option<(usize, Option<Plate>)> {
         let flat = Vec2::new(dir[0], dir[1]);
         let len = flat.length();
         if len < 1e-6 {
@@ -249,7 +255,22 @@ impl Drill {
         } else {
             1
         };
-        Some((d, part))
+        let (_, forward) = basis(self.yaw);
+        let facing = dot(axis, forward);
+        let plate = match part {
+            trauma::HEAD if z >= 1.56 => Some(Plate::Helmet),
+            trauma::CHEST if (1.04..=1.40).contains(&z) && x.abs() < 0.19 => {
+                if facing <= -0.55 {
+                    Some(Plate::Front)
+                } else if facing >= 0.55 {
+                    Some(Plate::Back)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        Some((part, plate))
     }
 
     pub(super) fn advance_rounds(&mut self, dt: f32) {
@@ -266,14 +287,17 @@ impl Drill {
                 matches!(round.source, Source::Player(_)),
             );
             if let Source::Guard(id, amount) = round.source {
-                if let Some((_, part)) = self.player_crossing(
+                if let Some((part, plate)) = self.player_crossing(
                     t.to,
                     round.direction,
                     hit.as_ref().map_or(d, |c| c.distance),
                 ) {
-                    self.squad
-                        .patient
-                        .wound(part, amount, crate::drill_squad::FIRST + id as u64);
+                    self.squad.patient.impact_at(
+                        part,
+                        plate,
+                        amount,
+                        crate::drill_squad::FIRST + id as u64,
+                    );
                     continue;
                 }
             }
@@ -282,7 +306,7 @@ impl Drill {
                 t.impact = true;
                 if let (Some(id), Source::Player(damage)) = (hit.actor, round.source) {
                     t.struck_target = true;
-                    self.squad.hit(id, damage, t.to[2]);
+                    self.squad.hit(id, damage, t.to, round.direction);
                 } else if self.site().is_some() {
                     self.puff(along(t.to, round.direction, -0.02), true);
                 }
@@ -354,6 +378,46 @@ mod tests {
         d.advance_rounds(0.05);
         assert!(d.squad.team[0].health < 65);
     }
+    #[test]
+    fn moving_rounds_distinguish_front_back_gaps_and_exposed_zones() {
+        let mut d = lane();
+        d.yaw = 0.;
+        d.player.position = Vec2::new(13.5, 3.5);
+        for y in 1..=6 {
+            for x in 11..=15 {
+                d.arena.set(x, y, Cell::Floor);
+            }
+        }
+        let initial = d.medical_telemetry();
+        for (from, height, expected) in [
+            ([13.5, 5.5], 1.19, (trauma::CHEST, Some(Plate::Front))),
+            ([13.5, 1.5], 1.19, (trauma::CHEST, Some(Plate::Back))),
+            ([11.5, 3.5], 1.19, (trauma::CHEST, None)),
+            ([13.5, 5.5], 0.90, (trauma::CORE, None)),
+            ([13.5, 5.5], 1.65, (trauma::HEAD, Some(Plate::Helmet))),
+            ([13.5, 5.5], 1.51, (trauma::HEAD, None)),
+            ([13.77, 5.5], 1.19, (trauma::RIGHT_ARM, None)),
+            ([13.5, 5.5], 0.40, (trauma::LEFT_LEG, None)),
+        ] {
+            let point = [from[0], from[1], height];
+            let delta = d.player.position.y - from[1];
+            let direction = if delta.abs() > 0.1 {
+                [0., delta.signum(), 0.]
+            } else {
+                [1., 0., 0.]
+            };
+            assert_eq!(d.player_crossing(point, direction, 2.1), Some(expected));
+            let mut round = d.clone();
+            round.launch(point, direction, 100., Source::Guard(0, 12.));
+            round.advance_rounds(0.021);
+            let actual = round.medical_telemetry();
+            assert!(actual[expected.0] < initial[expected.0]);
+            for (i, plate) in [(21, Plate::Helmet), (22, Plate::Front), (40, Plate::Back)] {
+                assert_eq!(actual[i] < initial[i], Some(plate) == expected.1);
+            }
+        }
+    }
+
     #[test]
     fn guards_can_be_evaded_and_cannot_fire_through_cover() {
         let mut d = lane();

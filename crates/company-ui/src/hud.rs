@@ -4,6 +4,7 @@
 use super::lettering::glyph;
 use super::{Color, Rect, AMBER, EDGE, MUTED, RED, TEAL, WHITE};
 use company_game::drill::shift::{Supply, ARMS};
+use wolf_engine::trauma::MED_FIELDS;
 
 pub const WIDTH: usize = 480;
 pub const HEIGHT: usize = 216;
@@ -22,16 +23,18 @@ const MODEL: Rect = super::rect(365, 39, 46, 26);
 const JUMP: Rect = super::rect(30, 8, 54, 54);
 const CANCEL_CARE: Rect = super::rect(137, 127, 206, 22);
 const MED: Rect = super::rect(108, 185, 34, 27);
-const APPLY: Rect = super::rect(315, 147, 78, 31);
-const STOP: Rect = super::rect(315, 181, 78, 25);
+const APPLY: Rect = super::rect(315, 147, 78, 25);
+const STOP: Rect = super::rect(315, 188, 78, 19);
 const CLOSE_MED: Rect = super::rect(399, 11, 68, 39);
 const PARTS: [&str; 7] = ["HEAD", "CHEST", "CORE", "L ARM", "R ARM", "L LEG", "R LEG"];
-const KITS: [&str; 3] = ["WRAP", "SPLINT", "RELIEF"];
+const KITS: [&str; wolf_engine::trauma::KITS] =
+    ["WRAP", "SPLINT", "RELIEF", "EPINEPHRINE", "TRANEXAMIC ACID"];
+const STOCK_FIELDS: [usize; KITS.len()] = [28, 29, 30, 41, 42];
 fn part_box(part: usize) -> Rect {
     super::rect(14, 29 + 24 * part, 150, 22)
 }
 fn kit_box(kit: usize) -> Rect {
-    super::rect(315, 65 + 26 * kit, 78, 24)
+    super::rect(305, 62 + 17 * kit, 132, 16)
 }
 const MOVE: Rect = super::rect(12, 112, 112, 94);
 const PAD: [f32; 2] = [61.0, 162.0];
@@ -114,7 +117,11 @@ fn hit(rect: Rect, [x, y]: [f32; 2]) -> bool {
         && y < (rect.y + rect.h) as f32
 }
 fn supply_slot(item: Supply) -> Rect {
-    super::rect(130 + item as usize * 53, 150, 51, 25)
+    if let Some((kit, _)) = item.medical_pack() {
+        super::rect(130 + kit * 43, 123, 42, 25)
+    } else {
+        super::rect(130 + item as usize * 53, 150, 51, 25)
+    }
 }
 impl Controls {
     pub fn set_four(&mut self, four: bool) {
@@ -346,7 +353,7 @@ impl Controls {
         }
     }
 
-    pub fn sync_medical(&mut self, telemetry: &[f32; 40], began_treatment: bool) {
+    pub fn sync_medical(&mut self, telemetry: &[f32; MED_FIELDS], began_treatment: bool) {
         self.treating = telemetry[31] >= 0.;
         self.priority = (telemetry[35] as usize).min(6);
         if telemetry[36] <= 0. {
@@ -675,7 +682,7 @@ pub fn overlay_trauma(
     pixels: &mut [Color],
     controls: &Controls,
     readout: Readout,
-    telemetry: &[f32; 40],
+    telemetry: &[f32; MED_FIELDS],
     monitor: &[f32; 4],
     report: Report,
 ) {
@@ -741,6 +748,15 @@ pub fn overlay_trauma(
             Some(("JAM / TAP LOAD", AMBER))
         } else if report.overheated {
             Some(("COOLING", AMBER))
+        } else if telemetry[34] > 0.4 && telemetry[45] > 0. {
+            Some((
+                match telemetry[45] as u8 {
+                    1 => "HELMET HIT",
+                    2 => "FRONT PLATE HIT",
+                    _ => "BACK PLATE HIT",
+                },
+                AMBER,
+            ))
         } else if telemetry[36] > 0. {
             Some(("WOUNDED / MED", RED))
         } else if monitor[3] > 0.5 {
@@ -810,7 +826,8 @@ pub fn overlay_trauma(
         ("SHOCK", telemetry[25]),
         ("BREATH", telemetry[26]),
         ("HELMET", telemetry[21] * 100.),
-        ("PLATE", telemetry[22] * 100.),
+        ("FRONT", telemetry[22] * 100.),
+        ("BACK", telemetry[40] * 100.),
     ]
     .into_iter()
     .enumerate()
@@ -822,20 +839,25 @@ pub fn overlay_trauma(
             WHITE,
         );
     }
-    p.text(
-        173,
-        148,
-        &format!(
-            "{:03}R / {:03}S",
-            report.reports.min(999),
-            report.seconds.clamp(0., 999.) as u32
-        ),
-        TEAL,
-    );
+    if telemetry[43] > 0. {
+        p.text(
+            173,
+            153,
+            &format!("EPI {:02}S", telemetry[43].ceil() as u8),
+            AMBER,
+        );
+    }
+    if telemetry[44] > 0. {
+        p.text(
+            173,
+            177,
+            &format!("TXA {:02}S", telemetry[44].ceil() as u8),
+            TEAL,
+        );
+    }
     if telemetry[31] >= 0. {
-        p.text(173, 167, "TREATING", AMBER);
-        p.fill(super::rect(173, 181, 123, 3), MUTED);
-        p.fill(super::rect(173, 181, bar(123, telemetry[33]), 3), AMBER);
+        p.fill(super::rect(173, 188, 123, 3), MUTED);
+        p.fill(super::rect(173, 188, bar(123, telemetry[33]), 3), AMBER);
     }
     p.text(
         173,
@@ -852,16 +874,24 @@ pub fn overlay_trauma(
     p.fill(super::rect(245, 198, 50, 2), EDGE);
     p.fill(super::rect(245 + bar(46, phase), 197, 4, 4), TEAL);
     for (i, label) in KITS.into_iter().enumerate() {
-        p.panel_button(kit_box(i), label, TEAL, controls.kit == i);
-        p.text(
-            401,
-            73 + i * 26,
-            &format!("x{}", telemetry[28 + i].clamp(0., 99.) as u8),
-            WHITE,
-        );
+        let r = kit_box(i);
+        let stock = telemetry[STOCK_FIELDS[i]] as u8;
+        let accent = if stock > 0 { TEAL } else { MUTED };
+        p.fill(r, if controls.kit == i { EDGE } else { panel });
+        p.fill(super::rect(r.x, r.y + r.h - 1, r.w, 1), accent);
+        p.text(r.x + 4, r.y + 4, label, accent);
+        p.text(442, r.y + 4, &format!("x{stock}"), accent);
     }
     p.panel_button(APPLY, "APPLY", AMBER, false);
     p.panel_button(STOP, "STOP", RED, false);
+    let hint = match controls.kit {
+        0 => "CLOSE ONE BLEED",
+        1 => "BRACE ONE LIMB",
+        2 => "DULL PAIN",
+        3 => "BREATH / DULL PAIN",
+        _ => "SLOW BLOOD LOSS",
+    };
+    p.text(312, 176, hint, MUTED);
 }
 fn bar(width: usize, fraction: f32) -> usize {
     (width as f32 * fraction.clamp(0., 1.)) as usize
@@ -1131,10 +1161,10 @@ pub fn station_overlay(
         }
     };
     if let Some(balance) = supply_balance(drill).filter(|_| !controls.treating) {
-        p.fill(super::rect(130, 138, 317, 11), panel);
+        p.fill(super::rect(173, 111, 173, 11), panel);
         p.text(
-            133,
-            140,
+            175,
+            112,
             &format!("BUY / {} CR", balance.min(99999999)),
             WHITE,
         );
@@ -1152,6 +1182,21 @@ pub fn station_overlay(
             };
             p.fill(r, panel);
             p.fill(super::rect(r.x, r.y, r.w, 1), color);
+            if let Some(stock) = drill.medical_stock(item) {
+                let label = match item {
+                    Supply::Splints => "SPLNT",
+                    Supply::Relief => "PAIN",
+                    _ => name,
+                };
+                p.text(r.x + 2, r.y + 4, label, WHITE);
+                let cost = if done {
+                    format!("x{stock}")
+                } else {
+                    format!("{price}/{stock}")
+                };
+                p.text(r.x + 2, r.y + 15, &cost, color);
+                continue;
+            }
             p.text(r.x + 6, r.y + 4, name, WHITE);
             let cost = if done {
                 if Supply::GUNS.contains(&item) && drill.weapon_name() != name {
@@ -1259,8 +1304,8 @@ mod tests {
         assert!(!h.take_input().fire);
         h.down(2, [20., 154.]);
         h.up(2, [20., 154.]);
-        h.down(2, [331., 102.]);
-        h.up(2, [331., 102.]);
+        h.down(2, [331., 87.]);
+        h.up(2, [331., 87.]);
         h.down(2, [350., 159.]);
         h.up(2, [350., 159.]);
         assert_eq!(h.take_input().treatment, 13);
