@@ -4,6 +4,8 @@ use crate::{
     Vec2,
 };
 use std::sync::OnceLock;
+#[path = "mine.rs"]
+mod mine;
 
 const WALLS: &[[usize; 4]] = &[
     [0, 0, 27, 1],
@@ -251,9 +253,11 @@ pub enum Site {
     Tanker,
     Relay,
     Vault,
+    Mine,
+    Pit,
 }
 impl Site {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Noon,
         Self::Cargo,
         Self::Repair,
@@ -261,6 +265,8 @@ impl Site {
         Self::Tanker,
         Self::Relay,
         Self::Vault,
+        Self::Mine,
+        Self::Pit,
     ];
     pub const fn index(self) -> usize {
         match self {
@@ -270,6 +276,8 @@ impl Site {
             Self::Ferry => 3,
             Self::Tanker => 4,
             Self::Relay => 5,
+            Self::Mine => 7,
+            Self::Pit => 8,
             Self::Vault => 6,
         }
     }
@@ -284,6 +292,8 @@ impl Site {
             Self::Ferry => "FERRY",
             Self::Tanker => "TANKER",
             Self::Relay => "RELAY",
+            Self::Mine => "VEIN-12",
+            Self::Pit => "RED PIT",
             Self::Vault => "VAULT",
         }
     }
@@ -295,11 +305,15 @@ impl Site {
             Self::Ferry => FERRY,
             Self::Tanker => TANKER,
             Self::Relay => RELAY,
+            Self::Mine => mine::VEIN,
+            Self::Pit => mine::PIT,
             Self::Vault => VAULT,
         }
     }
     pub const fn loot(self) -> [Vec2; 5] {
         match self {
+            Self::Mine => mine::BLUE_LOOT,
+            Self::Pit => mine::HOT_LOOT,
             Self::Vault => [
                 Vec2::new(11.5, 4.5),
                 Vec2::new(2.5, 10.5),
@@ -347,6 +361,8 @@ impl Site {
     }
     pub fn guards(self) -> &'static [Vec2] {
         match self {
+            Self::Mine => &mine::BLUE_POSTS,
+            Self::Pit => &mine::HOT_POSTS,
             Self::Vault => {
                 &const {
                     [
@@ -427,6 +443,8 @@ impl Site {
     }
     fn palette(self) -> (C, C, C) {
         match self {
+            Self::Mine => ([0.24, 0.30, 0.33, 0.635], TRIM, [0.15, 0.83, 1., 0.641]),
+            Self::Pit => ([0.39, 0.22, 0.17, 0.635], GREY, [1., 0.32, 0.07, 0.641]),
             Self::Vault => (
                 [0.17, 0.25, 0.24, 0.635],
                 [0.65, 0.38, 0.22, 0.635],
@@ -552,7 +570,17 @@ impl Site {
         static MODELS: [OnceLock<[Vec<Face>; 5]>; Site::ALL.len()] =
             [const { OnceLock::new() }; Site::ALL.len()];
         MODELS[self.index()]
-            .get_or_init(|| std::array::from_fn(|i| make_loot(i, self.loot()[i])))
+            .get_or_init(|| {
+                std::array::from_fn(|i| {
+                    if i == 4 && matches!(self, Self::Mine | Self::Pit) {
+                        let mut f = Vec::new();
+                        mine::seam(&mut f, self.loot()[i], self.palette().2, 1.15);
+                        f
+                    } else {
+                        make_loot(i, self.loot()[i])
+                    }
+                })
+            })
             .iter()
             .enumerate()
             .filter(move |(i, _)| missing & (1 << i) == 0)
@@ -1143,6 +1171,7 @@ fn make_faces(site: Site) -> Vec<Face> {
     box_faces(&mut f, [12., 1.03, 2.90], [15., 1.12, 3.05], LIGHT);
     match site {
         Site::Noon => {}
+        Site::Mine | Site::Pit => mine::dress(&mut f, site, lamp, trim),
         Site::Vault => vault_faces(&mut f, lamp, trim),
         Site::Relay => relay_faces(&mut f, lamp),
         Site::Ferry => {

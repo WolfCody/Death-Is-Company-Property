@@ -96,7 +96,14 @@ impl Terminal {
         let dest = match page {
             Manifest if self.from_ship => return Screen::Walk,
             Home | Manifest | Appraisal => return Screen::Dock,
-            Order(Flight::Ferry | Flight::Tanker | Flight::Relay | Flight::Vault) => Scan,
+            Order(
+                Flight::Ferry
+                | Flight::Tanker
+                | Flight::Relay
+                | Flight::Vault
+                | Flight::Mine
+                | Flight::Pit,
+            ) => Scan,
             Guns => self.arm_return,
             Registry => Guns,
             Contract(_) => Registry,
@@ -245,15 +252,9 @@ impl Terminal {
             Scan => {
                 for (i, flight) in Flight::FREE.into_iter().enumerate() {
                     let o = book.order(flight).unwrap();
-                    let label = format!(
-                        "{:02}  {:13} ОХР. {}   +{} КР",
-                        book.serial(flight).min(99),
-                        o.name,
-                        o.guards,
-                        o.price
-                    );
+                    let label = format!("{} /{} +{}", o.name, o.guards, o.price);
                     key(
-                        rect(12, 44 + i * 36, 336, 33),
+                        rect(if i < 4 { 12 } else { 183 }, 44 + (i % 4) * 36, 165, 33),
                         Page(Order(flight)),
                         &label,
                         if o.guards == 0 {
@@ -586,7 +587,11 @@ impl Terminal {
                 c.text(16, 171, "АВАНС 240 КР / ПОТЕРЯ КОМПЛЕКТА 450", 1, MUTED);
             }
             Scan => {
-                c.text(16, 31, "СКАНЕР / СВОБОДНЫЕ РЕЙСЫ     ПРЕМИЯ", 1, WHITE);
+                c.text(16, 31, "СУДА / ОХР. +КР", 1, WHITE);
+                c.text(187, 31, "ШАХТЫ / ОХР. +КР", 1, WHITE);
+                c.text(187, 127, "BORE / НАЧАТЬ БУР", 1, TEAL);
+                c.text(187, 143, "ШУМ ЗОВЁТ ОХРАНУ", 1, AMBER);
+                c.text(187, 162, "КЕРН +110 КР", 1, WHITE);
             }
             Order(flight) => {
                 let job = book.order(flight).unwrap();
@@ -596,6 +601,7 @@ impl Terminal {
                     Flight::Tanker => "ТАНКЕР",
                     Flight::Relay => "УЗЕЛ",
                     Flight::Vault => "АРХИВ",
+                    Flight::Mine | Flight::Pit => "ШАХТА",
                 };
                 c.text(
                     16,
@@ -609,6 +615,10 @@ impl Terminal {
                 let mut route = String::new();
                 for step in 0..3 {
                     if let Some((i, scan)) = job.task.next(step) {
+                        if i == 4 && matches!(flight, Flight::Mine | Flight::Pit) {
+                            route.push_str("BORE > ");
+                            continue;
+                        }
                         route.push_str(if scan { "SCAN " } else { "TAKE " });
                         route.push_str(ITEMS[i].name);
                         route.push_str(" > ");
@@ -940,6 +950,8 @@ mod tests {
             Deck::Order(Flight::Ferry),
             Deck::Order(Flight::Relay),
             Deck::Order(Flight::Vault),
+            Deck::Order(Flight::Mine),
+            Deck::Order(Flight::Pit),
             Deck::Registry,
             Deck::Contract(Title::Permit),
             Deck::Contract(Title::Weapon(Supply::Breaker)),

@@ -112,6 +112,8 @@ impl FrameRate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub sfx: bool,
+    pub music: bool,
+    pub four: bool,
     pub look: LookSensitivity,
     pub bodycam: bool,
     pub fps: FrameRate,
@@ -121,6 +123,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             sfx: true,
+            music: true,
+            four: true,
             look: LookSensitivity::default(),
             bodycam: true,
             fps: FrameRate::default(),
@@ -158,10 +162,12 @@ const LAB: Rect = rect(128, 181, 104, 44);
 const STORY: Rect = rect(240, 181, 104, 44);
 const DIRECT_DRILL: Rect = rect(16, 132, 139, 39);
 const SETTINGS: Rect = rect(161, 132, 133, 39);
-const OPTION_SFX: Rect = rect(16, 52, 328, 27);
+const OPTION_SFX: Rect = rect(16, 52, 160, 27);
+const MUSIC: Rect = rect(182, 52, 162, 27);
 const OPTION_LOOK: Rect = rect(16, 82, 328, 27);
 const OPTION_BODYCAM: Rect = rect(16, 112, 328, 27);
-const OPTION_FPS: Rect = rect(16, 142, 328, 27);
+const OPTION_FPS: Rect = rect(16, 142, 160, 27);
+const GRIP: Rect = rect(182, 142, 162, 27);
 
 /// Uniform fit into the safe content area. Input uses the same fit as painting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +234,8 @@ enum Button {
     Drill,
     Settings,
     Sfx,
+    Music,
+    Grip,
     Look,
     LookDown,
     Bodycam,
@@ -299,6 +307,8 @@ impl Terminal {
                 .map(|k| k.button),
             Screen::Terminal if in_rect(DIRECT_DRILL) => Some(Button::Shift),
             Screen::Terminal if in_rect(SETTINGS) => Some(Button::Settings),
+            Screen::Settings if in_rect(MUSIC) => Some(Button::Music),
+            Screen::Settings if in_rect(GRIP) => Some(Button::Grip),
             Screen::Settings if in_rect(OPTION_SFX) => Some(Button::Sfx),
             Screen::Settings if in_rect(OPTION_LOOK) && (215..252).contains(&x) => {
                 Some(Button::LookDown)
@@ -376,6 +386,8 @@ impl Terminal {
                     self.screen = Screen::Drill;
                 }
                 Button::Settings => self.screen = Screen::Settings,
+                Button::Music => self.settings.music = !self.settings.music,
+                Button::Grip => self.settings.four = !self.settings.four,
                 Button::Sfx => self.settings.sfx = !self.settings.sfx,
                 Button::Look => self.settings.look = self.settings.look.next(),
                 Button::LookDown => self.settings.look = self.settings.look.previous(),
@@ -480,12 +492,7 @@ impl Terminal {
                 let fps = format!("{} FPS", self.settings.fps.as_hz());
                 let look = format!("-  {:03}%  +", self.settings.look.percent());
                 for (r, key, label, button) in [
-                    (
-                        OPTION_SFX,
-                        "SOUND EFFECTS",
-                        on_off(self.settings.sfx),
-                        Button::Sfx,
-                    ),
+                    (OPTION_SFX, "SFX", on_off(self.settings.sfx), Button::Sfx),
                     (OPTION_LOOK, "LOOK SENSITIVITY", look.as_str(), Button::Look),
                     (
                         OPTION_BODYCAM,
@@ -493,7 +500,14 @@ impl Terminal {
                         on_off(self.settings.bodycam),
                         Button::Bodycam,
                     ),
-                    (OPTION_FPS, "FRAME RATE LIMIT", fps.as_str(), Button::Fps),
+                    (MUSIC, "MUSIC", on_off(self.settings.music), Button::Music),
+                    (
+                        GRIP,
+                        "FINGERS",
+                        if self.settings.four { "4" } else { "2" },
+                        Button::Grip,
+                    ),
+                    (OPTION_FPS, "LIMIT", fps.as_str(), Button::Fps),
                 ] {
                     c.option(r, key, label, self.is_pressed(button));
                 }
@@ -716,8 +730,12 @@ mod menu_tests {
         tap(&mut t, 50, 92);
         tap(&mut t, 50, 122);
         tap(&mut t, 50, 152);
+        tap(&mut t, 210, 62);
+        tap(&mut t, 210, 152);
         let custom = Settings {
             sfx: false,
+            music: false,
+            four: false,
             look: LookSensitivity::from_percent(105),
             bodycam: false,
             fps: FrameRate::Fps30,

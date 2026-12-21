@@ -552,7 +552,7 @@ mod tests {
             .take(4)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON9", "NOON5", 1);
+            .replacen("NOON10", "NOON5", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         assert!(Payroll::decode(&p.encode().replace("5 6 3 3", "9 6 3 3")).is_none());
     }

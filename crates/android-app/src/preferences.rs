@@ -20,6 +20,10 @@ fn decode(raw: &str) -> Settings {
     };
     for entry in lines {
         match entry {
+            "music=0" => out.music = false,
+            "music=1" => out.music = true,
+            "four=0" => out.four = false,
+            "four=1" => out.four = true,
             "sfx=0" => out.sfx = false,
             "sfx=1" => out.sfx = true,
             "bodycam=0" => out.bodycam = false,
@@ -45,11 +49,13 @@ fn decode(raw: &str) -> Settings {
 
 pub(crate) fn store(dir: &Path, prefs: Settings) -> io::Result<()> {
     let contents = format!(
-        "{HEADER}\nsfx={}\nlook={}\nbodycam={}\nfps={}\n",
+        "{HEADER}\nsfx={}\nlook={}\nbodycam={}\nfps={}\nmusic={}\nfour={}\n",
         u8::from(prefs.sfx),
         prefs.look.percent(),
         u8::from(prefs.bodycam),
-        prefs.fps.as_hz()
+        prefs.fps.as_hz(),
+        u8::from(prefs.music),
+        u8::from(prefs.four)
     );
     crate::storage::replace(&dir.join(FILE), &contents)
 }
@@ -65,6 +71,8 @@ mod tests {
         assert_eq!(load(&dir), Settings::default());
         let changed = Settings {
             sfx: false,
+            music: false,
+            four: false,
             look: LookSensitivity::from_percent(150),
             bodycam: false,
             fps: FrameRate::Fps60,

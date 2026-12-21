@@ -22,6 +22,32 @@ pub const SPAWN: Vec2 = Vec2::new(
     guntest_map::SPAWN.0 as f32 + 0.5,
     guntest_map::SPAWN.1 as f32 + 0.5,
 );
+// Critically damped return in camera space. The camera follows touch directly.
+// Only the gun carries angular momentum between steps.
+#[derive(Clone, Debug, Default)]
+struct Hold {
+    displacement: [f32; 3],
+    velocity: [f32; 3],
+    previous_side: f32,
+}
+impl Hold {
+    fn advance(&mut self, turn: [f32; 2], side: f32, weight: f32, dt: f32) {
+        let accel = side - self.previous_side;
+        self.previous_side = side;
+        let frequency = 23. / weight;
+        let decay = (-frequency * dt).exp();
+        for (i, impulse) in [-turn[0] * 0.41 - accel * 0.0025, -turn[1] * 0.35, 0.]
+            .into_iter()
+            .enumerate()
+        {
+            let bound = [0.091, 0.064, 0.108][i];
+            let x = (self.displacement[i] + impulse * weight).clamp(-bound, bound);
+            let k = (self.velocity[i] + frequency * x) * dt;
+            self.displacement[i] = ((x + k) * decay).clamp(-bound, bound);
+            self.velocity[i] = (self.velocity[i] - frequency * k) * decay;
+        }
+    }
+}
 const EYE: f32 = 1.18;
 const BODY_RADIUS: f32 = 0.25;
 const EYE_RADIUS: f32 = 0.09;
@@ -59,6 +85,7 @@ pub struct HostileReport {
 pub struct DrillAudio {
     pub shot: bool,
     pub alarm: bool,
+    pub drill_motor: bool,
     /// Release = 1, insert = 2, bolt = 4.
     pub reload: u8,
     pub footsteps: u8,
@@ -67,6 +94,7 @@ pub struct DrillAudio {
 impl DrillAudio {
     pub fn is_empty(self) -> bool {
         !self.alarm
+            && !self.drill_motor
             && !self.shot
             && self.reload == 0
             && self.footsteps == 0
@@ -124,6 +152,8 @@ pub struct Drill {
     rounds: [Option<ballistics::Round>; ballistics::CAPACITY],
     traces: [Option<DrillTrace>; 12],
     mass: Body,
+    bore: Option<f32>,
+    hold: Hold,
     held_weapon: DzekMotion,
     next_trace: usize,
     smoke: [Option<Smoke>; 32],
@@ -167,6 +197,8 @@ impl Default for Drill {
             rounds: [None; ballistics::CAPACITY],
             traces: [None; 12],
             mass: Body::default(),
+            bore: None,
+            hold: Hold::default(),
             held_weapon: {
                 let mut m = DzekMotion::default();
                 m.prime(0.0, 0.0);
@@ -296,7 +328,19 @@ impl Drill {
             )
             .expect("fixed dt is finite and positive");
         let aiming = input.ads && !sprint && !busy && !self.weapon_frame.reloading;
-        self.sight = (self.sight + dt * if aiming { 5. } else { -7.5 }).clamp(0., 1.);
+        let mass = match self.weapon_name() {
+            "PM" => 0.66,
+            "C24" => 0.86,
+            "H45" => 1.32,
+            "L12" => 1.42,
+            "VK8" => 1.20,
+            _ => 1.,
+        };
+        if self.shift.is_some() {
+            let side = (right.x * moved.x + right.y * moved.y) / dt;
+            self.hold.advance([view_x, view_y], side, mass, dt);
+        }
+        self.sight = (self.sight + dt * if aiming { 5. / mass } else { -7.5 }).clamp(0., 1.);
         let progress = self.weapon_frame.reload_progress;
         if old < 0.52 && progress >= 0.52 {
             self.audio.reload |= 2;
@@ -304,6 +348,14 @@ impl Drill {
         if self.weapon_frame.reload_finished {
             self.audio.reload |= 4;
         }
+        let cutting = self.advance_bore(
+            dt,
+            busy || input.fire
+                || input.reload
+                || input.jump
+                || input.treatment != 0
+                || self.weapon_frame.reloading,
+        );
         let firing_view = self.weapon_frame.shot.map(|_| self.view());
         if let Some(shot) = self.weapon_frame.shot {
             self.visual_bolt_left = 0.050;
@@ -329,9 +381,19 @@ impl Drill {
         self.held_weapon.advance_field(yaw, pitch, dt);
         let sound = if let Some(view) = firing_view {
             self.fire(view);
+            if self.shift.is_some() {
+                // Recoil follows departure of the projectile, never steers that shot.
+                self.hold.velocity[2] =
+                    (self.hold.velocity[2] + 3.1 * mass * (1. - 0.42 * self.sight)).min(6.);
+            }
             Some(NoiseStimulus {
                 position: self.player.position,
                 intensity: self.weapon.report_loudness(),
+            })
+        } else if cutting && self.audio.drill_motor {
+            Some(NoiseStimulus {
+                position: self.player.position,
+                intensity: 1.18,
             })
         } else if speed >= 0.6 {
             let stance = if sprint { 0.78 } else { 0.42 };
@@ -426,17 +488,36 @@ impl Drill {
         BodycamOptics::from_motion(self.movement, self.impact, self.health())
     }
 
+    pub fn aim_offset(&self) -> [f32; 2] {
+        let free = 1. - self.sight * self.sight * (3. - 2. * self.sight);
+        [
+            self.hold.displacement[0] * free,
+            self.hold.displacement[1] * free,
+        ]
+    }
+
     pub fn weapon_motion(&self) -> Offsets {
-        Offsets {
+        let mut motion = Offsets {
             kick: self.weapon.viewmodel_kick(),
             bob_phase: self.mass.phase(),
             yaw_sway: self.sway,
             ..self.held_weapon.offsets()
+        };
+        if self.shift.is_some() {
+            let [yaw, pitch, pull] = self.hold.displacement;
+            motion.yaw = yaw;
+            motion.pitch = pitch + pull * 0.24;
+            motion.rearward += pull;
+            motion.roll += yaw * 0.29;
+            motion.lateral += yaw * 0.33;
         }
+        motion
     }
 
     pub fn suspend_motion(&mut self) {
+        self.bore = None;
         self.mass = Body::default();
+        self.hold = Hold::default();
         self.held_weapon = DzekMotion::default();
         self.held_weapon.prime(self.yaw, self.pitch);
         self.sway = 0.;
@@ -1095,5 +1176,51 @@ mod tests {
             }
             assert!(drill.view().pitch.abs() < 0.0001);
         }
+    }
+
+    #[test]
+    fn mass_trails_input_and_returns_without_frame_rate_drift() {
+        fn lag(mass: f32, hz: u16) -> f32 {
+            let mut hold = Hold::default();
+            hold.advance([0.14, 0.], 0., mass, 1. / f32::from(hz));
+            for _ in 1..hz / 10 {
+                hold.advance([0.; 2], 0., mass, 1. / f32::from(hz));
+            }
+            -hold.displacement[0]
+        }
+        assert!(lag(1.32, 120) > 3. * lag(0.66, 120));
+        assert!((lag(1., 30) - lag(1., 120)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn station_shot_tracks_lagging_reticle_and_not_the_camera_centre() {
+        let mut d = shift::Payroll::default()
+            .depart(crate::story::Flight::Pit, Some(shift::Supply::Rifle))
+            .unwrap();
+        let dt = 1. / 120.;
+        d.step(
+            DrillInput {
+                look_x: 0.21,
+                ..Default::default()
+            },
+            dt,
+        );
+        let v = d.view();
+        d.step(
+            DrillInput {
+                fire: true,
+                ..Default::default()
+            },
+            dt,
+        );
+        let lag = d.aim_offset()[0];
+        assert!(lag < -0.05);
+        d.advance_rounds(0.04);
+        let hit = d.traces().next().unwrap();
+        assert!(hit.impact);
+        let heading = (hit.to[0] - v.x).atan2(hit.to[1] - v.y);
+        assert!((heading - v.yaw - lag.atan()).abs() < 0.015);
+        d.suspend_motion();
+        assert_eq!(d.aim_offset(), [0.; 2]);
     }
 }

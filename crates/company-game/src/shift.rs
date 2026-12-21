@@ -46,6 +46,7 @@ pub const ITEMS: [Item; 5] = [
 /// A read-only itemisation of the last settled flight. Never a source of credit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Appraisal {
+    pub ore: bool,
     pub bag: u8,
     pub trophies: u8,
     pub premium: i64,
@@ -71,7 +72,13 @@ impl Appraisal {
     fn encode(self) -> String {
         format!(
             "{} {} {} {} {} {} {}",
-            if self.live_seal { 2 } else { 1 },
+            if self.ore {
+                3
+            } else if self.live_seal {
+                2
+            } else {
+                1
+            },
             self.bag,
             self.trophies,
             self.premium,
@@ -80,8 +87,13 @@ impl Appraisal {
             u8::from(self.lost)
         )
     }
-    fn decode<'a>(f: &mut impl Iterator<Item = &'a str>, live_seal: bool) -> Option<Self> {
+    fn decode<'a>(
+        f: &mut impl Iterator<Item = &'a str>,
+        live_seal: bool,
+        ore: bool,
+    ) -> Option<Self> {
         let a = Self {
+            ore,
             live_seal,
             bag: f.next()?.parse().ok()?,
             trophies: f.next()?.parse().ok()?,
@@ -95,6 +107,7 @@ impl Appraisal {
             },
         };
         (a.bag < 32
+            && (!a.ore || (a.bag & 16 != 0 && matches!(a.premium, 480 | 760)))
             && (!a.live_seal || (a.bag & 17 == 16 && a.premium == crate::story::VAULT_PREMIUM))
             && a.trophies <= 8
             && (0..=999999).contains(&a.premium)
@@ -312,7 +325,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON9\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n",
+            "NOON10\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n{} {} {} {}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -330,12 +343,17 @@ impl Payroll {
             self.book.free_save(Flight::Relay).1,
             self.book.free_save(Flight::Vault).0,
             self.book.free_save(Flight::Vault).1,
-            self.armory.encode()
+            self.armory.encode(),
+            self.book.free_save(Flight::Mine).0,
+            self.book.free_save(Flight::Mine).1,
+            self.book.free_save(Flight::Pit).0,
+            self.book.free_save(Flight::Pit).1,
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
         let mut f = raw.split_whitespace();
         let version = match f.next()?.as_bytes() {
+            b"NOON10" => 10,
             [b'N', b'O', b'O', b'N', v @ b'1'..=b'9'] => *v - b'0',
             _ => return None,
         };
@@ -344,7 +362,7 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             1 => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            2..=9 => (
+            2..=10 => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
@@ -372,8 +390,9 @@ impl Payroll {
         let last = if version >= 5 {
             match f.next()? {
                 "0" => None,
-                "1" if closed > 0 => Some(Appraisal::decode(&mut f, false)?),
-                "2" if version >= 9 && closed > 0 => Some(Appraisal::decode(&mut f, true)?),
+                "1" if closed > 0 => Some(Appraisal::decode(&mut f, false, false)?),
+                "2" if version >= 9 && closed > 0 => Some(Appraisal::decode(&mut f, true, false)?),
+                "3" if version >= 10 && closed > 0 => Some(Appraisal::decode(&mut f, false, true)?),
                 _ => return None,
             }
         } else {
@@ -406,6 +425,11 @@ impl Payroll {
         } else {
             Armory::default()
         };
+        if version >= 10 {
+            for flight in [Flight::Mine, Flight::Pit] {
+                book.restore_free(flight, f.next()?.parse().ok()?, f.next()?.parse().ok()?)?;
+            }
+        }
         (cash >= 0
             && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
             && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
@@ -522,6 +546,7 @@ impl Payroll {
         };
         if !lost {
             slip.bag = m.bag;
+            slip.ore = fulfilled && matches!(m.site, Site::Mine | Site::Pit);
             slip.trophies = m.recovered.count_ones() as u8;
             slip.live_seal = d.live_bonus() > 0;
             slip.premium = gross - slip.gross();
@@ -676,6 +701,8 @@ impl Drill {
     fn equip(&mut self, i: usize, ammo: u16) {
         // A new weapon accepts a fresh supply order.
         self.shift.as_mut().unwrap().bought &= !(1 << Supply::Ammo as u8);
+        self.hold = Default::default();
+        self.sight = 0.;
         let spec = ARMS[i].1;
         self.weapon =
             WeaponState::new(spec, ammo, if i == 4 { 16 } else { spec.magazine_capacity })
@@ -758,7 +785,12 @@ impl Drill {
                 + i64::from(m.recovered.count_ones()) * 180
                 + match m.assignment {
                     Some((
-                        Flight::Ferry | Flight::Tanker | Flight::Relay | Flight::Vault,
+                        Flight::Ferry
+                        | Flight::Tanker
+                        | Flight::Relay
+                        | Flight::Vault
+                        | Flight::Mine
+                        | Flight::Pit,
                         order,
                     )) if self.fulfilled() => order.price + self.live_bonus(),
                     _ => 0,
@@ -801,11 +833,54 @@ impl Drill {
                     .map(|(i, _)| Action::Recover(i))
             })
     }
+    /// Starts on a deliberate use. Stepping away, shooting or opening care interrupts the tool.
+    pub fn bore_progress(&self) -> Option<f32> {
+        self.bore.map(|seconds| seconds / self.bore_duration())
+    }
+    fn bore_duration(&self) -> f32 {
+        if self.site() == Some(Site::Pit) {
+            4.
+        } else {
+            2.5
+        }
+    }
+    pub(super) fn advance_bore(&mut self, dt: f32, interrupt: bool) -> bool {
+        let Some(seconds) = self.bore.take() else {
+            return false;
+        };
+        if interrupt || self.action() != Some(Action::Work(4, false)) {
+            return false;
+        }
+        // A pulse overlaps the tail of the previous motor grain.
+        if seconds == 0. || (seconds * 3.75).floor() != ((seconds + dt) * 3.75).floor() {
+            self.audio.drill_motor = true;
+            let p = self.site().unwrap().loot()[4];
+            self.puff([p.x, p.y, 0.57], true);
+        }
+        if seconds + dt >= self.bore_duration() {
+            let m = self.shift.as_mut().unwrap();
+            m.bag |= 16;
+            m.step += 1;
+            m.signal_until = self.squad.time + 6.;
+        } else {
+            self.bore = Some(seconds + dt);
+        }
+        true
+    }
     pub fn interact(&mut self) {
         if let (Some(a), Some(m)) = (self.action(), self.shift.as_mut()) {
             match a {
                 Action::Dock => m.returned = true,
                 Action::Locked => {}
+                Action::Work(4, false) if matches!(m.site, Site::Mine | Site::Pit) => {
+                    if self.bore.is_some() {
+                        self.bore = None;
+                    } else if !self.squad.patient.treating() && !self.weapon_frame.reloading {
+                        self.bore = Some(0.);
+                        self.alarm = Some(m.site.loot()[4]);
+                        m.signal_until = 0.;
+                    }
+                }
                 Action::Work(i, scan) => {
                     m.signal_until = self.squad.time + 6.;
                     m.step += 1;
@@ -1129,7 +1204,7 @@ mod voyage_tests {
             .take(7)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON9", "NOON8", 1);
+            .replacen("NOON10", "NOON8", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let base = old.replacen("NOON8", "NOON9", 1);
         for tail in [
@@ -1253,7 +1328,7 @@ mod voyage_tests {
             .take(6)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON9", "NOON7", 1);
+            .replacen("NOON10", "NOON7", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let mut d = p.depart(Flight::Relay, None).unwrap();
         assert_eq!(d.objective(), Some((1, true)));
@@ -1506,6 +1581,63 @@ mod voyage_tests {
             "0 0 1 3 0 0 0 0 0",
         ] {
             assert!(Payroll::decode(&format!("NOON3 1 0 0 0 0 0 0 {tail}")).is_none());
+        }
+    }
+
+    #[test]
+    fn shaft_ore_requires_an_uninterrupted_cut_and_a_return() {
+        let mut p = Payroll::default();
+        let legacy = p
+            .encode()
+            .lines()
+            .take(9)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replacen("NOON10", "NOON9", 1);
+        assert_eq!(Payroll::decode(&legacy), Some(p.clone()));
+        for (flight, expected) in [(Flight::Mine, 590), (Flight::Pit, 870)] {
+            let mut d = p.depart(flight, None).unwrap();
+            let nodes = d.site().unwrap().loot();
+            d.player.position = nodes[4];
+            assert_eq!(d.action(), Some(Action::Locked));
+            while let Some((i, true)) = d.objective() {
+                d.player.position = nodes[i];
+                d.interact();
+            }
+            d.player.position = nodes[4];
+            d.interact();
+            assert!(d.advance_bore(0.02, false));
+            let motor = d.take_audio();
+            assert!(motor.drill_motor && !motor.is_empty());
+            assert!(!d.advance_bore(0.02, true));
+            assert!(!d.fulfilled());
+            d.interact();
+            d.player.position = SPAWN;
+            assert!(!d.advance_bore(0.02, false));
+            d.player.position = nodes[4];
+            d.interact();
+            for _ in 0..490 {
+                d.advance_bore(1. / 120., false);
+            }
+            assert!(d.fulfilled());
+            assert_eq!(d.cargo(), expected);
+            let mut fatal = d.clone();
+            let mut alternate = p.clone();
+            fatal.squad.patient.wound(0, 1000., 1);
+            assert_eq!(alternate.settle(&fatal).unwrap().gross, 0);
+            assert_eq!(alternate.debt, p.debt + 450);
+            assert!(!alternate.last.unwrap().ore);
+            assert_eq!(alternate.book.serial(flight), 1);
+            assert_eq!(Payroll::decode(&alternate.encode()), Some(alternate));
+            assert_eq!(d.action(), None);
+            assert!(p.settle(&d).is_none());
+            d.player.position = SPAWN;
+            d.interact();
+            assert_eq!(p.settle(&d).unwrap().gross, expected);
+            assert!(p.settle(&d).is_none());
+            assert!(p.last.unwrap().ore);
+            assert_eq!(p.book.serial(flight), 2);
+            assert_eq!(Payroll::decode(&p.encode()), Some(p.clone()));
         }
     }
 }
