@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Structural plan, striped pressure hatches, radiators, rock and the PT-6 aft lock.
 use super::*;
-use company_game::eva::{plan, Kind, Part, TUG};
+use company_game::eva::{plan, Kind, Part, Status, TUG};
 use std::f32::consts::TAU;
 use wolf_engine::noon::Site;
 const BONE: Paint = [182, 188, 187];
@@ -93,6 +93,81 @@ impl Hull {
         self.stencil([x, y + d * 0.201, z], label, 0.037, LAMP, reverse);
     }
 
+    // Fixed to this contract's mesh. The number plate stays clear, so even
+    // without the HUD you can tell a braced hatch from a torn pressure seal.
+    fn damage(&mut self, [x, y, z]: Point, state: Status) {
+        match state {
+            Status::Crushed => {
+                for side in [-1., 1.] {
+                    let z = z + side * 0.59;
+                    self.block([x, y - 0.235, z], [1.88, 0.096, 0.16], IRON, 0);
+                    for i in -4..=4 {
+                        let x = x + i as f32 * 0.187;
+                        self.face(
+                            [
+                                [x - 0.086, y - 0.287, z - 0.065],
+                                [x + 0.007, y - 0.287, z - 0.065],
+                                [x + 0.086, y - 0.287, z + 0.065],
+                                [x - 0.007, y - 0.287, z + 0.065],
+                            ],
+                            GOLD,
+                            0,
+                        );
+                    }
+                    for dx in [-0.87, 0.87] {
+                        self.block([x + dx, y - 0.198, z], [0.14, 0.29, 0.316], DARK, 0);
+                        for dz in [-0.095, 0.095] {
+                            self.cylinder([x + dx, y - 0.35, z + dz], 1, 0.038, 0.045, BRASS, 0);
+                        }
+                    }
+                }
+            }
+            Status::Vacuum => {
+                // Peeled metal around a breach in the inner leaf.
+                for i in 0..16 {
+                    let shard = |n: usize, scale: f32, h: f32| {
+                        let (s, c) = (n as f32 * TAU / 16.).sin_cos();
+                        let len = if n.is_multiple_of(2) { 0.24 } else { 0.145 };
+                        [
+                            x + 0.62 + scale * len * c,
+                            y - h,
+                            z - 0.16 + scale * len * s * 1.37,
+                        ]
+                    };
+                    let a = shard(i, 0.82, 0.208);
+                    let b = shard(i + 1, 0.82, 0.208);
+                    self.face(
+                        [a, b, shard(i + 1, 0.01, 0.209), shard(i, 0.01, 0.209)],
+                        [3, 4, 6],
+                        0,
+                    );
+                    self.face(
+                        [
+                            a,
+                            b,
+                            shard(i + 1, 1.32, 0.26),
+                            shard(i, 1.18, if i % 2 == 0 { 0.374 } else { 0.245 }),
+                        ],
+                        if i % 3 == 0 { BRASS } else { BONE },
+                        0,
+                    );
+                }
+                for i in 0..3 {
+                    let a = [x + 0.57 + i as f32 * 0.08, y - 0.25, z - 0.31];
+                    let b = [x + 0.32 + i as f32 * 0.13, y - 0.38, z - 0.47];
+                    self.pipe(a, b, 0.022, BLACK, 0);
+                    self.pipe(
+                        b,
+                        [b[0] + 0.13, y - 0.31, z - 0.69 + i as f32 * 0.04],
+                        0.018,
+                        if i == 1 { ALERT } else { BRASS },
+                        0,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
     fn rock_shell(&mut self, p: Part, accent: Paint) {
         let [x, y, z] = p.center;
         let point = |a: i32, b: i32| {
@@ -160,7 +235,7 @@ impl Hull {
                 0,
             );
             for end in [t, t + w / len] {
-                self.sleeve(at(end), at(end), [r * 0.947, r], 16, IRON, 0);
+                self.sleeve(at(end - 0.001), at(end), [r * 0.947, r], 16, IRON, 0);
             }
         }
         if let Kind::Berth(n) = p.kind {
@@ -232,16 +307,20 @@ impl Hull {
             }
         }
     }
-    pub fn exterior(site: Site) -> Self {
+    pub fn exterior(site: Site, locks: [Status; 3]) -> Self {
         let plan = plan(site);
         let mut h = Self {
             faces: Vec::with_capacity(5200),
         };
         let ink = plan.tint;
+        for (door, state) in plan.doors.into_iter().zip(locks) {
+            h.damage(door, state);
+        }
         for &part in &plan.parts {
             let [x, y, z] = part.center;
             let [w, d, l] = part.half;
             match part.kind {
+                Kind::Dish => continue, // Open reflector built from the shared collision envelope below.
                 Kind::Rock => h.rock_shell(part, ink),
                 Kind::Container | Kind::Array | Kind::Fin => {
                     let c = match part.kind {
@@ -283,25 +362,29 @@ impl Hull {
                 _ => h.pressure_module(part, ink, site),
             }
         }
-        if site == Site::Relay {
+        if let Some(dish) = plan.parts.iter().find(|p| p.kind == Kind::Dish) {
+            let [x, y, z] = dish.center;
+            let [r, d, _] = dish.half;
+            let rim = y + d * 0.22;
+            let focus = [x, y - d, z];
             for i in 0..24 {
                 let at = |a: i32, r: f32, y: f32| {
                     let t = a as f32 * TAU / 24.;
-                    [r * t.cos(), y, 7.4 + r * t.sin()]
+                    [x + r * t.cos(), y, z + r * t.sin()]
                 };
                 h.face(
                     [
-                        at(i, 0.32, 24.),
-                        at(i, 3.48, 22.6),
-                        at(i + 1, 3.48, 22.6),
-                        at(i + 1, 0.32, 24.),
+                        at(i, 0.32, y + d),
+                        at(i, r, rim),
+                        at(i + 1, r, rim),
+                        at(i + 1, 0.32, y + d),
                     ],
                     if i % 2 == 0 { BONE } else { IRON },
                     0,
                 );
-                h.pipe(at(i, 3.48, 22.6), at(i + 1, 3.48, 22.6), 0.078, ink, 1);
+                h.pipe(at(i, r, rim), at(i + 1, r, rim), 0.078, ink, 1);
                 if i % 6 == 0 {
-                    h.pipe(at(i, 3.48, 22.6), [0., 20.4, 7.4], 0.049, BLACK, 0);
+                    h.pipe(at(i, r, rim), focus, 0.049, BLACK, 0);
                 }
             }
         }

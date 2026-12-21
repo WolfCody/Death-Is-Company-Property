@@ -339,9 +339,7 @@ impl Visor {
         p.dim(rect(129, 147, 222, 23), mask, 209);
         center(&mut p, 150, &detail, ink);
         let green = (0..3).find(|i| e.status(*i) == Status::Green);
-        let advice = if e.cycle > 0. {
-            "ВЫРАВНИВАНИЕ ДАВЛЕНИЯ"
-        } else if e.blocked {
+        let advice = if e.blocked {
             "ПРЕГРАДА / ОБОЙДИ"
         } else if e.ready() {
             "НАЖМИ ВХОД"
@@ -357,8 +355,10 @@ impl Visor {
                 None if e.distance(e.selected) < 5.8 => "СКАН > НАЙТИ ВХОД",
                 _ => "ПОДЛЕТИ И СКАНИРУЙ",
             }
-        } else if e.distance(e.selected) < 4. {
+        } else if e.distance(e.selected) < 4. && e.speed() >= 0.86 {
             "СБРОСЬ СКОРОСТЬ"
+        } else if e.distance(e.selected) < 4. {
+            "ПОДЛЁТ ДЛЯ СТЫКОВКИ"
         } else if e.selected == 3 {
             "ДЕРЖИ КУРС НА ПТ-6"
         } else if e.pulse > 0. {
@@ -366,12 +366,25 @@ impl Visor {
         } else {
             "ВЫБЕРИ ЦЕЛЬ И ПОДЛЕТИ"
         };
-        center(&mut p, 160, advice, WHITE);
+
         if e.cycle > 0. {
-            p.dim(rect(0, 0, WIDTH, HEIGHT), BLACK, (e.cycle * 170.) as u16);
-            p.fill(rect(148, 126, (184. * e.cycle / 1.2) as usize, 3), TEAL);
-            center(&mut p, 111, "ШЛЮЗ", WHITE);
+            let t = (e.cycle / 1.2).clamp(0., 1.);
+            p.dim(rect(0, 0, WIDTH, HEIGHT), BLACK, (t * 220.) as u16);
+            p.fill(rect(128, 90, 224, 37), mask);
+            center(&mut p, 99, "ВЫРАВНИВАНИЕ ДАВЛЕНИЯ", WHITE);
+            for i in 0..24 {
+                p.fill(
+                    rect(145 + i * 8, 115, 6, 4),
+                    if (i as f32) < 24. * t {
+                        TEAL
+                    } else {
+                        [44, 69, 80, 255]
+                    },
+                );
+            }
+            return;
         }
+        center(&mut p, 160, advice, WHITE);
         let [dx, dy] = self.stick.map_or([0.; 2], |(_, v)| v);
         p.ring(PAD, 43., 43., BLACK, 108);
         p.ring(PAD, 43., 1., TEAL, 188);

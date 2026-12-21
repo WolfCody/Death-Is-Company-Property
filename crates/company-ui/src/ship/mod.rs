@@ -11,7 +11,7 @@ pub enum Scene {
     Dock,
     Belt,
     Freezer,
-    Exterior(wolf_engine::noon::Site),
+    Exterior(wolf_engine::noon::Site, [company_game::eva::Status; 3]),
 }
 impl Scene {
     pub fn index(self) -> usize {
@@ -20,7 +20,7 @@ impl Scene {
             Self::Dock => 1,
             Self::Belt => 2,
             Self::Freezer => 3,
-            Self::Exterior(_) => 4,
+            Self::Exterior(..) => 4,
         }
     }
     pub fn hull(self) -> Hull {
@@ -29,7 +29,7 @@ impl Scene {
             Self::Dock => Hull::dock(),
             Self::Belt => Hull::belt(),
             Self::Freezer => Hull::freezer(),
-            Self::Exterior(site) => Hull::exterior(site),
+            Self::Exterior(site, locks) => Hull::exterior(site, locks),
         }
     }
 }

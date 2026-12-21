@@ -36,6 +36,7 @@ pub enum Kind {
     Container,
     Fin,
     Array,
+    Dish,
     Rock,
     Mast,
     Tug,
@@ -228,6 +229,10 @@ impl Plan {
                 }
             }
         }
+        if site == Site::Relay {
+            // Include the reflector and the feed cage in suit clearance.
+            p.tube(Dish, [0., 22.2, 7.4], 1, 3.48, 1.8);
+        }
         if matches!(site, Site::Noon | Site::Vault | Site::Relay | Site::Repair) {
             p.tube(Mast, [0., 26., 5.8], 2, 0.64, 5.3);
             p.tube(Tank, [0., 26., 6.8], 2, 2.1, 1.66);
@@ -319,6 +324,8 @@ impl Eva {
     }
     pub fn outbound_from(site: Site, entry: usize) -> Self {
         let mut e = Self::launch(site, 0);
+        e.open = entry;
+        e.known = 1 << entry;
         e.position = e.standoff(entry);
         let [x, y, z] = diff(TUG, e.position);
         e.yaw = x.atan2(y);
@@ -346,13 +353,21 @@ impl Eva {
             Status::Home
         } else if self.known & (1 << i) == 0 {
             Status::Unknown
-        } else if i == self.open {
-            Status::Green
-        } else if (i + 1) % 3 == self.open {
-            Status::Vacuum
         } else {
-            Status::Crushed
+            self.hatches()[i]
         }
+    }
+    /// Actual metalwork is visible before the transponder confirms pressure.
+    pub fn hatches(&self) -> [Status; 3] {
+        std::array::from_fn(|i| {
+            if i == self.open {
+                Status::Green
+            } else if (i + 1) % 3 == self.open {
+                Status::Vacuum
+            } else {
+                Status::Crushed
+            }
+        })
     }
     pub fn ready(&self) -> bool {
         let i = self.selected;
@@ -510,6 +525,7 @@ impl Eva {
                 )
             };
         }
+        let previous = self.position;
         let mut contact = false;
         for a in 0..3 {
             let mut p = self.position;
@@ -526,9 +542,11 @@ impl Eva {
             self.assist = false;
         }
         self.sense(5.8);
-        if !self.returning && !self.assist && self.thrust > 0. && self.selected != 3 {
+        // Latch only when entering the approach bubble, so a deliberate
+        // target change during a slow drift is not immediately undone.
+        if !self.returning && !self.assist && self.selected != 3 {
             for i in 0..3 {
-                if self.distance(i) < 3.8 {
+                if self.distance(i) < 3.8 && length(diff(self.target(i), previous)) >= 3.8 {
                     self.selected = i;
                 }
             }
@@ -582,6 +600,8 @@ mod tests {
                     }
                     assert!(e.ready());
                     let mut r = Eva::outbound_from(s, e.open);
+                    assert_eq!(r.hatches(), e.hatches());
+                    assert_eq!(r.status(e.open), Status::Green);
                     fly(&mut r);
                     assert!(r.ready());
                 }
@@ -601,6 +621,48 @@ mod tests {
         e.command(Command::Next);
         fly(&mut e);
         assert!(e.ready());
+    }
+    #[test]
+    fn dish_and_tug_are_solid_from_the_back() {
+        let hull = plan(Site::Relay);
+        assert!(hull.blocked([3., 22.7, 7.4]));
+        assert!(hull.blocked([0., -12., 0.]));
+        assert!(!hull.blocked([0., -14., 0.]));
+    }
+    #[test]
+    fn manual_drift_into_a_green_lock_still_requires_braking_and_consent() {
+        let mut e = Eva::launch(Site::Ferry, 0);
+        e.position = [-8., 14., 1.];
+        e.velocity = [0., 4., 0.];
+        e.step(
+            Input {
+                forward: 0.12,
+                ..Default::default()
+            },
+            0.01,
+        );
+        for _ in 0..75 {
+            e.step(Input::default(), 0.01);
+        }
+        assert_eq!(e.status(0), Status::Green);
+        assert!(!e.ready());
+        e.command(Command::Use);
+        assert_eq!(e.cycle, 0.);
+        for _ in 0..60 {
+            e.step(
+                Input {
+                    brake: true,
+                    ..Default::default()
+                },
+                0.01,
+            );
+        }
+        assert!(e.ready());
+        e.command(Command::Use);
+        for _ in 0..119 {
+            assert_eq!(e.step(Input::default(), 0.01), None);
+        }
+        assert_eq!(e.step(Input::default(), 0.01), Some(Transition::Enter(0)));
     }
     #[test]
     fn coast_brake_and_wall_contact() {

@@ -123,7 +123,7 @@ impl AppUi {
         let screen = self.terminal.screen();
         let scene = self.exterior().map_or_else(
             || self.ship.scene(),
-            |e| company_ui::ship::Scene::Exterior(e.site),
+            |e| company_ui::ship::Scene::Exterior(e.site, e.hatches()),
         );
         if self.smoke_view != Some((screen, v, scene)) {
             self.smoke_view = Some((screen, v, scene));
@@ -631,7 +631,7 @@ impl AppUi {
             self.scene.ship_fallback(
                 &mut self.pixels,
                 company_ui::eva::camera(e),
-                company_ui::ship::Scene::Exterior(e.site),
+                company_ui::ship::Scene::Exterior(e.site, e.hatches()),
                 company_ui::eva::flags(e),
             );
             self.visor.render(d, &mut self.pixels);
@@ -764,7 +764,7 @@ impl GpuWindow {
             self.scene.ship(
                 viewport,
                 company_ui::eva::camera(e),
-                company_ui::ship::Scene::Exterior(e.site),
+                company_ui::ship::Scene::Exterior(e.site, e.hatches()),
                 company_ui::eva::flags(e),
                 RgbaLayer {
                     size: [hud::WIDTH as i32, hud::HEIGHT as i32],

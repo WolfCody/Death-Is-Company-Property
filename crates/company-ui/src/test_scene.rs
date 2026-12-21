@@ -63,7 +63,7 @@ impl SceneRenderer {
         self.depth.resize(out.len(), 0.);
         self.depth.fill(0.);
         let mut view = Raster::new(out, &mut self.depth, WIDTH, HEIGHT, camera);
-        if matches!(scene, crate::ship::Scene::Exterior(_)) && self.exterior != Some(scene) {
+        if matches!(scene, crate::ship::Scene::Exterior(..)) && self.exterior != Some(scene) {
             self.exterior = Some(scene);
             self.hull[scene.index()] = None;
         }
@@ -108,7 +108,7 @@ impl SceneRenderer {
             let forward = ray(1).max(0.001);
             let (x, y) = if matches!(
                 scene,
-                crate::ship::Scene::Belt | crate::ship::Scene::Exterior(_)
+                crate::ship::Scene::Belt | crate::ship::Scene::Exterior(..)
             ) {
                 (
                     (ray(0) / forward + 0.54) / 0.37,

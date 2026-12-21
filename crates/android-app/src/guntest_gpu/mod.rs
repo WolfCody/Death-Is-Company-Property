@@ -636,7 +636,7 @@ impl ArenaGpu {
         }
         let idx = scene.index();
         // Reuse one VBO across all exterior plans.
-        if matches!(scene, company_ui::ship::Scene::Exterior(_)) && self.exterior != Some(scene) {
+        if matches!(scene, company_ui::ship::Scene::Exterior(..)) && self.exterior != Some(scene) {
             self.exterior = Some(scene);
             self.ship_count[idx] = 0;
         }
