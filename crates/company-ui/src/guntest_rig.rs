@@ -34,7 +34,7 @@ pub struct EnemyPose {
     pub stride: f32,
     pub flash: f32,
     pub reload: f32,
-    pub plates: [f32; 2],
+    pub plates: [f32; 3],
     pub down: f32,
     pub expedition: bool,
     pub looted: bool,
@@ -199,7 +199,12 @@ pub(super) fn emit(
         [0.124, 0.196, 0.217],
         [0.021, 0.],
     );
-    part(WEB, [-0.137, 0., 1.01], [0.067, 0.161, 0.202], [0., 0.]);
+    part(
+        if pose.plates[2] > 0. { WEB } else { BLACK },
+        [-0.137, 0., 1.01],
+        [0.067, 0.161, 0.202],
+        [0., 0.],
+    );
     part(
         IRON,
         [-0.172, -0.134, 1.242],
@@ -493,7 +498,7 @@ mod tests {
             stride: 0.,
             flash: 0.,
             reload: 0.,
-            plates: [10., 20.],
+            plates: [10., 20., 20.],
             down: 0.,
             expedition: false,
             looted: false,
@@ -546,7 +551,7 @@ mod tests {
         let unarmored = collect(
             0,
             EnemyPose {
-                plates: [0., 0.],
+                plates: [0., 0., 0.],
                 ..idle
             },
         );

@@ -1868,6 +1868,35 @@ mod tests {
     }
 
     #[test]
+    fn dock_touch_buys_multiple_med_packs_and_opens_injector_controls() {
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        for (x, y) in [(170., 155.), (120., 130.), (280., 210.)] {
+            tap(&mut ui, x, y);
+        }
+        ui.frame(true);
+        tap(&mut ui, 147., 133.); // WRAP x2
+        tap(&mut ui, 147., 133.); // another pack on the same sortie
+        tap(&mut ui, 274., 133.); // EPI
+        tap(&mut ui, 320., 133.); // TXA
+        let drill = ui.drill.as_ref().unwrap();
+        let stocks = drill.medical_telemetry();
+        assert_eq!((stocks[28], stocks[41], stocks[42]), (8., 1., 1.));
+        assert_eq!(drill.dock_balance(), Some(143));
+        tap(&mut ui, 125., 199.);
+        ui.frame(true);
+        tap(&mut ui, 345., 117.); // Epinephrine
+        tap(&mut ui, 350., 161.);
+        ui.step();
+        let m = ui.drill.as_ref().unwrap().medical_telemetry();
+        assert_eq!(
+            (m[31], m[41]),
+            (-1., 1.),
+            "no need for a dose on a fresh body"
+        );
+    }
+
+    #[test]
     fn live_round_wound_and_bandage_through_the_touch_hud() {
         let mut ui = AppUi::new();
         enter(&mut ui);
