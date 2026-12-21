@@ -778,7 +778,7 @@ impl Helm {
         );
         let detail = if id == DOCK {
             format!(
-                "ВЫРУЧКА {} КР",
+                "ОЦЕНКА {} КР",
                 s.cargo()
                     .into_iter()
                     .enumerate()

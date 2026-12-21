@@ -478,6 +478,28 @@ impl Site {
             ),
         }
     }
+    /// Mount a regulator against a bulkhead with a clear approach from the lock.
+    pub fn vent(self) -> Vec2 {
+        static VALVES: [OnceLock<Vec2>; Site::ALL.len()] =
+            [const { OnceLock::new() }; Site::ALL.len()];
+        *VALVES[self.index()].get_or_init(|| {
+            let g = self.grid();
+            let wanted = if self.index().is_multiple_of(2) {
+                8.5
+            } else {
+                18.5
+            };
+            (WIDTH * 5..WIDTH * 21)
+                .filter(|&i| !g[i] && !g[i - WIDTH] && g[i + WIDTH])
+                .map(|i| Vec2::new((i % WIDTH) as f32 + 0.5, (i / WIDTH) as f32 + 0.5))
+                .filter(|p| {
+                    self.loot().iter().all(|q| q.distance(*p) > 2.4)
+                        && self.guide(*p, None).next().is_some()
+                })
+                .min_by_key(|p| (p.distance(Vec2::new(wanted, 11.5)) * 100.) as i32)
+                .expect("pressure valve on every deck")
+        })
+    }
     pub fn grid(self) -> &'static [bool] {
         static GRIDS: [OnceLock<Vec<bool>>; Site::ALL.len()] =
             [const { OnceLock::new() }; Site::ALL.len()];
@@ -1226,67 +1248,388 @@ fn make_faces(site: Site) -> Vec<Face> {
             }
         }
     }
+    pressure_lobby(&mut f, site, trim, lamp);
+    regulator(&mut f, site.vent());
     f
+}
+fn regulator(f: &mut Vec<Face>, p: Vec2) {
+    let (x, y) = (p.x, p.y + 0.5);
+    let steel = [0.26, 0.32, 0.36, 0.635];
+    let dark = [0.05, 0.09, 0.12, 0.635];
+    let cyan = [0.06, 1., 0.83, 0.641];
+    for d in [-0.31, 0.31] {
+        box_faces(
+            f,
+            [x + d - 0.05, y - 0.10, 0.],
+            [x + d + 0.05, y, 3.35],
+            steel,
+        );
+        for z in [0.3, 0.68, 2.25, 2.65, 3.1] {
+            box_faces(
+                f,
+                [x + d - 0.066, y - 0.12, z],
+                [x + d + 0.066, y, z + 0.065],
+                dark,
+            );
+        }
+    }
+    box_faces(f, [x - 0.43, y - 0.14, 0.84], [x + 0.43, y, 2.08], steel);
+    box_faces(
+        f,
+        [x - 0.39, y - 0.15, 0.88],
+        [x + 0.39, y - 0.14, 2.04],
+        dark,
+    );
+    let mut quad = |l: f32, b: f32, r: f32, t: f32, c: C| {
+        f.push(Face {
+            corners: [
+                [x + l, y - 0.16, b],
+                [x + r, y - 0.16, b],
+                [x + r, y - 0.16, t],
+                [x + l, y - 0.16, t],
+            ],
+            color: c,
+        })
+    };
+    for i in 0..10 {
+        let a = i as f32 * 0.07 - 0.34;
+        quad(a, 1.81, a + 0.05, 1.95, if i < 7 { cyan } else { steel });
+    }
+    // Striped kick plate, four spoke handwheel and a recessed hub.
+    let brass = [0.94, 0.48, 0.08, 0.641];
+    for i in 0..7 {
+        let a = i as f32 * 0.1 - 0.325;
+        quad(a, 0.915, a + 0.056, 0.966, brass);
+    }
+    for d in [-0.345, 0.345] {
+        for z in [1.04, 1.71] {
+            quad(d - 0.016, z, d + 0.016, z + 0.028, LIGHT);
+        }
+    }
+    for (dx, dz) in [(0.3, 0.022), (0.022, 0.3)] {
+        box_faces(
+            f,
+            [x - dx, y - 0.19, 1.38 - dz],
+            [x + dx, y - 0.17, 1.38 + dz],
+            [0.69, 0.76, 0.75, 0.635],
+        );
+    }
+    box_faces(
+        f,
+        [x - 0.07, y - 0.22, 1.31],
+        [x + 0.07, y - 0.17, 1.45],
+        steel,
+    );
+    box_faces(
+        f,
+        [x - 0.036, y - 0.228, 1.344],
+        [x + 0.036, y - 0.22, 1.416],
+        brass,
+    );
+    let at = |i: usize, r: f32| {
+        let a = i as f32 * std::f32::consts::TAU / 20.;
+        [x + r * a.cos(), y - 0.205, 1.38 + r * a.sin()]
+    };
+    for i in 0..20 {
+        f.push(Face {
+            corners: [at(i, 0.26), at(i, 0.31), at(i + 1, 0.31), at(i + 1, 0.26)],
+            color: if i % 5 == 0 {
+                LIGHT
+            } else {
+                [0.11, 0.63, 0.57, 0.641]
+            },
+        });
+        f.push(Face {
+            corners: [at(i, 0.231), at(i, 0.26), at(i + 1, 0.26), at(i + 1, 0.231)],
+            color: steel,
+        });
+    }
 }
 
 /// Models sit on the deck; the same manifest hides them on CPU and GLES.
 pub fn loot_faces(missing: u8) -> impl Iterator<Item = &'static Face> {
     Site::Noon.loot_faces(missing)
 }
+// Surface of revolution. Each stop gives axial offset, radius and finish of
+// the band ending there. Local axes keep round props off the collision grid.
+fn turned(f: &mut Vec<Face>, center: V, axis: usize, steps: usize, profile: &[(f32, f32, C)]) {
+    let point = |i: usize, (z, r, _): (f32, f32, C)| {
+        let (s, c) = (std::f32::consts::TAU * (i % steps) as f32 / steps as f32).sin_cos();
+        let mut v = center;
+        v[axis] += z;
+        v[(axis + 1) % 3] += c * r;
+        v[(axis + 2) % 3] += s * r;
+        v
+    };
+    for band in profile.windows(2) {
+        for i in 0..steps {
+            f.push(Face {
+                corners: [
+                    point(i, band[0]),
+                    point(i + 1, band[0]),
+                    point(i + 1, band[1]),
+                    point(i, band[1]),
+                ],
+                color: band[1].2,
+            });
+        }
+    }
+}
+
+fn pressure_lobby(f: &mut Vec<Face>, site: Site, trim: C, lamp: C) {
+    // The aft wall is y=1 on every deck. Its pressure seal mirrors the
+    // docking ring outside. All moving space stays clear under the lintels.
+    let steel = [0.46, 0.5, 0.51, 0.635];
+    let origin = [13.5, 1., 1.41];
+    turned(
+        f,
+        origin,
+        1,
+        24,
+        &[
+            (0.01, 1.37, DARK),
+            (0.09, 1.30, steel),
+            (0.10, 1.17, trim),
+            (0.14, 1.13, lamp),
+            (0.09, 1.07, DARK),
+            (0.045, 0.94, steel),
+            (0.045, 0.005, DARK),
+        ],
+    );
+    for side in [-1., 1.] {
+        let x = 13.5 + 1.54 * side;
+        box_faces(f, [x - 0.13, 1.01, 0.25], [x + 0.13, 1.10, 2.65], DARK);
+        for j in 0..5 {
+            let z = 0.45 + j as f32 * 0.42;
+            box_faces(f, [x - 0.06, 1.10, z], [x + 0.06, 1.13, z + 0.29], lamp);
+        }
+        let x = 13.5 + 0.12 * side;
+        box_faces(f, [x - 0.041, 1.05, 0.53], [x + 0.041, 1.09, 2.28], steel);
+        for j in 0..6 {
+            let y = 1.42 + j as f32 * 0.72;
+            let x = 13.5 + side * 0.93;
+            f.push(Face {
+                color: if j % 3 == 0 { lamp } else { trim },
+                corners: [
+                    [x, y, 0.013],
+                    [x + side * 0.41, y + 0.24, 0.013],
+                    [x + side * 0.41, y + 0.38, 0.013],
+                    [x, y + 0.14, 0.013],
+                ],
+            });
+        }
+    }
+    turned(
+        f,
+        origin,
+        1,
+        12,
+        &[
+            (0.05, 0.36, DARK),
+            (0.11, 0.31, trim),
+            (0.13, 0.19, steel),
+            (0.14, 0.16, DARK),
+            (0.14, 0.005, lamp),
+        ],
+    );
+    // Tool rails over the entrance. Changing the cross-section by trade
+    // helps identify the way home even after the guide loses power.
+    let (spread, units) = match site {
+        Site::Noon | Site::Ferry => (1.65, 3),
+        Site::Tanker | Site::Repair => (0.63, 4),
+        Site::Relay | Site::Vault => (1.16, 5),
+        Site::Cargo | Site::Mine | Site::Pit => (1.83, 6),
+    };
+    for side in [-1., 1.] {
+        let x = 13.5 + spread * side;
+        turned(
+            f,
+            [x, 1., 3.01],
+            1,
+            8,
+            &[(0., 0.10, DARK), (6., 0.10, trim)],
+        );
+        for i in 0..units {
+            let y = 1.66 + 5.1 * i as f32 / units as f32;
+            box_faces(f, [x - 0.17, y, 2.86], [x + 0.17, y + 0.21, 3.26], DARK);
+            box_faces(f, [x - 0.1, y, 2.84], [x + 0.1, y + 0.2, 2.865], lamp);
+        }
+    }
+}
+
 fn make_loot(i: usize, p: Vec2) -> Vec<Face> {
-    let mut out = Vec::with_capacity(48);
-    let mut block = |lo: V, hi: V, c: C| {
+    let mut out = Vec::with_capacity(180);
+    let copper = [0.80, 0.31, 0.11, 0.635];
+    let chrome = [0.54, 0.60, 0.62, 0.635];
+    let signal = [0.98, 0.66, 0.16, 0.641];
+    let origin = |z| [p.x, p.y, z];
+    let block = |f: &mut Vec<Face>, lo: V, hi: V, c: C| {
         let off = |v: V| [v[0] + p.x, v[1] + p.y, v[2]];
-        box_faces(&mut out, off(lo), off(hi), c);
+        box_faces(f, off(lo), off(hi), c);
     };
     match i {
         0 => {
-            block([-0.27, -0.21, 0.04], [0.27, 0.21, 0.28], TRIM);
-            block([-0.12, -0.23, 0.11], [0.12, 0.23, 0.22], DARK);
+            // Copper bobbin with a hollow central spindle.
+            turned(
+                &mut out,
+                origin(0.),
+                2,
+                14,
+                &[
+                    (0.01, 0.076, DARK),
+                    (0.01, 0.29, GREY),
+                    (0.046, 0.29, chrome),
+                    (0.046, 0.22, DARK),
+                    (0.29, 0.22, copper),
+                    (0.29, 0.29, GREY),
+                    (0.33, 0.29, chrome),
+                    (0.33, 0.076, TRIM),
+                    (0.01, 0.076, DARK),
+                ],
+            );
+            for z in [0.10, 0.165, 0.23] {
+                turned(
+                    &mut out,
+                    origin(z),
+                    2,
+                    14,
+                    &[(-0.007, 0.221, GREY), (0.007, 0.221, TRIM)],
+                );
+            }
+            block(&mut out, [0.14, -0.26, 0.01], [0.30, -0.11, 0.086], copper);
         }
         1 => {
-            block([-0.20, -0.10, 0.03], [0.20, 0.10, 0.30], GREY);
-            block([-0.08, -0.12, 0.14], [0.08, 0.12, 0.20], TRIM);
+            block(&mut out, [-0.20, -0.12, 0.01], [0.20, 0.12, 0.29], GREY);
+            block(&mut out, [-0.21, -0.132, 0.10], [0.21, 0.132, 0.18], TRIM);
+            for x in [-0.12, 0.12] {
+                block(
+                    &mut out,
+                    [x - 0.028, -0.03, 0.29],
+                    [x + 0.028, 0.03, 0.435],
+                    chrome,
+                );
+            }
+            block(
+                &mut out,
+                [-0.148, -0.03, 0.435],
+                [0.148, 0.03, 0.48],
+                chrome,
+            );
+            turned(
+                &mut out,
+                origin(0.14),
+                1,
+                10,
+                &[
+                    (-0.166, 0.003, DARK),
+                    (-0.166, 0.062, DARK),
+                    (-0.135, 0.081, chrome),
+                ],
+            );
         }
         2 => {
-            block([-0.32, -0.20, 0.02], [0.32, 0.20, 0.29], DARK);
-            for x in [-0.24, -0.12, 0., 0.12, 0.24] {
-                block([x, -0.23, 0.04], [x + 0.045, 0.23, 0.32], GREY);
+            block(&mut out, [-0.31, -0.19, 0.01], [0.31, 0.19, 0.065], DARK);
+            turned(
+                &mut out,
+                origin(0.225),
+                0,
+                12,
+                &[
+                    (-0.32, 0.003, DARK),
+                    (-0.32, 0.152, GREY),
+                    (-0.26, 0.20, chrome),
+                    (0.23, 0.20, DARK),
+                    (0.29, 0.153, TRIM),
+                    (0.29, 0.062, GREY),
+                    (0.43, 0.062, chrome),
+                    (0.43, 0.004, GREY),
+                ],
+            );
+            for x in [-0.22, -0.12, -0.02, 0.08, 0.18] {
+                turned(
+                    &mut out,
+                    [p.x + x, p.y, 0.225],
+                    0,
+                    12,
+                    &[(-0.02, 0.20, DARK), (0., 0.224, chrome), (0.02, 0.20, GREY)],
+                );
             }
-            block([0.32, -0.06, 0.10], [0.43, 0.06, 0.2], TRIM);
         }
         3 => {
-            block([-0.12, -0.12, 0.02], [0.12, 0.12, 0.24], RED);
-            block([-0.13, -0.13, 0.23], [0.13, 0.13, 0.26], GREY);
+            turned(
+                &mut out,
+                origin(0.),
+                2,
+                14,
+                &[
+                    (0.01, 0.146, GREY),
+                    (0.033, 0.146, chrome),
+                    (0.058, 0.136, GREY),
+                    (0.118, 0.136, copper),
+                    (0.174, 0.136, LIGHT),
+                    (0.28, 0.136, RED),
+                    (0.30, 0.146, GREY),
+                    (0.325, 0.146, chrome),
+                    (0.316, 0.125, chrome),
+                    (0.316, 0.002, GREY),
+                ],
+            );
+            block(
+                &mut out,
+                [-0.035, -0.06, 0.317],
+                [0.035, 0.037, 0.331],
+                chrome,
+            );
         }
         _ => {
-            block([-0.22, -0.17, 0.02], [0.22, 0.17, 0.18], DARK);
-            for x in [-0.12, 0.08] {
-                block([x, -0.09, 0.18], [x + 0.07, 0.09, 0.27], TRIM);
+            block(&mut out, [-0.24, -0.17, 0.015], [0.24, 0.17, 0.20], DARK);
+            block(&mut out, [-0.24, -0.17, 0.20], [0.24, 0.17, 0.24], GREY);
+            for x in [-0.15, 0., 0.15] {
+                turned(
+                    &mut out,
+                    [p.x + x, p.y, 0.24],
+                    2,
+                    8,
+                    &[
+                        (0., 0.054, DARK),
+                        (0.08, 0.054, TRIM),
+                        (0.08, 0.014, chrome),
+                        (0.25, 0.014, GREY),
+                        (0.28, 0.014, LIGHT),
+                    ],
+                );
+                block(
+                    &mut out,
+                    [x - 0.03, -0.18, 0.08],
+                    [x + 0.03, -0.17, 0.14],
+                    LIGHT,
+                );
             }
         }
     }
-    block(
-        [-0.085, -0.06, 0.79],
-        [0.085, 0.06, 0.96],
-        [0.98, 0.66, 0.16, 0.641],
+    // Scanner tag above the part; split the ground marker to keep the silhouette clear.
+    turned(
+        &mut out,
+        origin(0.77),
+        2,
+        8,
+        &[
+            (-0.085, 0.001, signal),
+            (0., 0.083, signal),
+            (0.085, 0.001, signal),
+        ],
     );
-    // Raised scanner tag with a narrow pointer to the actual salvage.
-    block(
-        [-0.014, -0.014, 0.38],
-        [0.014, 0.014, 0.79],
-        [0.82, 0.50, 0.09, 0.641],
-    );
-    block(
-        [-0.32, -0.32, 0.004],
-        [0.32, -0.28, 0.009],
-        [0.98, 0.66, 0.16, 0.641],
-    );
-    block(
-        [-0.32, 0.28, 0.004],
-        [0.32, 0.32, 0.009],
-        [0.98, 0.66, 0.16, 0.641],
-    );
+    for side in [-1., 1.] {
+        for j in [-1., 1.] {
+            let (x, y) = (0.34 * side, 0.31 * j);
+            block(
+                &mut out,
+                [x - 0.064, y - 0.012, 0.004],
+                [x + 0.064, y + 0.012, 0.011],
+                signal,
+            );
+        }
+    }
     out
 }
 #[cfg(test)]

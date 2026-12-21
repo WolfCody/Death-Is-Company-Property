@@ -19,7 +19,17 @@ impl Terminal {
                 format!("ПОДПИШИ АКТ {:02} / {} КР", book.done() + 1, job.price),
             ];
         }
+        let f = &self.payroll.freight;
+        if f.incoming() != 0 && f.total() != 0 {
+            return [
+                "ДЖЕК, ГРУЗ НА СКЛАДЕ.".into(),
+                format!("КАРГО / {} ШТ НА ПРОДАЖУ", f.total().min(9999)),
+            ];
+        }
         if let Some(ticket) = self.payroll.belt.ticket {
+            if self.payroll.freight.intake[6..].iter().any(|&n| n > 0) {
+                return ["ПАРТИЯ УЖЕ ОФОРМЛЕНА.".into(), "СКЛАД ПУСТ, ДЖЕК.".into()];
+            }
             let line = if self.payroll.belt.ready() {
                 "ДЖЕК, АКТ У ШТУРВАЛА."
             } else if self.payroll.market.stock.iter().any(Option::is_some) {
@@ -107,11 +117,15 @@ impl Terminal {
             c.text(
                 16,
                 119,
-                &format!(
-                    "В ДОЛГ {} КР / НА СЧЁТ +{} КР",
-                    ticket.paid,
-                    ticket.gross() - ticket.paid
-                ),
+                &if self.payroll.freight.intake[6..].iter().any(|n| *n > 0) {
+                    format!("ОЦЕНКА {} КР / ПРОДАЖА В КАРГО", ticket.gross())
+                } else {
+                    format!(
+                        "В ДОЛГ {} КР / НА СЧЁТ +{} КР",
+                        ticket.paid,
+                        ticket.gross() - ticket.paid
+                    )
+                },
                 1,
                 AMBER,
             );
@@ -169,6 +183,19 @@ impl Terminal {
             }
             if r.lost {
                 row("НОВЫЙ ДОЛГ", 450);
+            }
+            if self.payroll.freight.incoming() > 0 {
+                c.text(
+                    16,
+                    y,
+                    &format!(
+                        "В КАРГО +{} ШТ / ОТДЕЛЬНАЯ ПРОДАЖА",
+                        self.payroll.freight.incoming()
+                    ),
+                    1,
+                    TEAL,
+                );
+                y += 11;
             }
             if book.pending() {
                 let order = &JOBS[book.done()];

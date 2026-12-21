@@ -13,6 +13,7 @@ mod uplink;
 pub use radio::RadioPage;
 
 pub mod dzek_preview;
+pub mod eva;
 pub mod hud;
 pub mod ship;
 pub mod test_scene;
@@ -214,6 +215,7 @@ impl Viewport {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Button {
+    Authorize(company_game::drill::shift::freight::Quote),
     Shift,
     Page(Deck),
     Walk,
@@ -374,6 +376,7 @@ impl Terminal {
                 }
                 Button::Walk
                 | Button::Plan(_)
+                | Button::Authorize(_)
                 | Button::Page(_)
                 | Button::Arm(_)
                 | Button::SignTitle(_)
@@ -649,6 +652,28 @@ impl Canvas<'_> {
         self.fill(rect(r.x + r.w - 1, r.y, 1, r.h), color);
     }
 
+    fn key_light(&mut self, r: Rect, ink: Color) {
+        let glass = if ink == AMBER {
+            [91, 56, 33, 255]
+        } else {
+            [28, 37, 43, 255]
+        };
+        self.fill(rect(r.x + 1, r.y + 1, r.w - 2, r.h / 2 - 1), glass);
+        self.fill(
+            rect(r.x + 2, r.y + 2, r.w - 4, 1),
+            if ink == AMBER {
+                [135, 87, 40, 255]
+            } else {
+                [54, 71, 79, 255]
+            },
+        );
+        self.fill(rect(r.x + 1, r.y + r.h - 3, r.w - 2, 2), [9, 12, 14, 255]);
+        self.fill(rect(r.x + 2, r.y + r.h / 2 - 4, 2, 8), ink);
+        for i in 0..3 {
+            self.fill(rect(r.x + r.w - 6 - i * 3, r.y + r.h - 5, 2, 1), ink);
+        }
+    }
+
     fn button(&mut self, r: Rect, text: &str, primary: bool, pressed: bool) {
         let ink = if primary { AMBER } else { WHITE };
         self.fill(
@@ -662,6 +687,9 @@ impl Canvas<'_> {
             },
         );
         self.outline(r, if primary { AMBER } else { EDGE });
+        if !pressed {
+            self.key_light(r, ink);
+        }
         if primary {
             self.fill(rect(r.x, r.y, 4, r.h), AMBER);
         }
@@ -677,6 +705,9 @@ impl Canvas<'_> {
     fn option(&mut self, r: Rect, title: &str, value: &str, pressed: bool) {
         self.fill(r, if pressed { DARK_AMBER } else { PANEL });
         self.outline(r, if pressed { AMBER } else { EDGE });
+        if !pressed {
+            self.key_light(r, TEAL);
+        }
         self.text(r.x + 12, r.y + 10, title, 1, WHITE);
         self.text(r.x + r.w - value.len() * 8 - 28, r.y + 10, value, 1, TEAL);
         self.text(r.x + r.w - 17, r.y + 10, ">", 1, AMBER);

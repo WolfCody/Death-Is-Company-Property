@@ -1,12 +1,19 @@
 //! Contract 001. All distances refer to the live physics body.
 use super::{Drill, SPAWN};
 use crate::belt::{Belt, Case, Lock, Sortie, Ticket, Vessel, BUYOUT, RESERVES};
+use crate::eva::{self, Eva, Transition};
 use crate::night::{Deal, Line, Market, Recovery};
 use crate::story::{Decision, Ending, Flight, Logbook, Order};
 use wolf_engine::{noon::Site, Vec2};
+#[path = "air.rs"]
+mod air;
 #[path = "armory.rs"]
 mod armory;
+pub use air::Air;
+#[path = "freight.rs"]
+pub mod freight;
 pub use armory::{Armory, Refusal, Title};
+use freight::Freight;
 pub const MEAL_PRICE: i64 = 120;
 pub const ADVANCE: i64 = 240;
 
@@ -119,6 +126,7 @@ impl Appraisal {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payroll {
+    pub freight: Freight,
     pub cash: i64,
     armory: Armory,
     pub debt: i64,
@@ -134,6 +142,9 @@ pub struct Payroll {
 }
 #[derive(Clone, Debug)]
 pub(super) struct Manifest {
+    eva: Option<Eva>,
+    entry: Option<usize>,
+    pub(super) air: Air,
     run: u64,
     assignment: Option<(Flight, Order)>,
     signal_until: f32,
@@ -163,6 +174,7 @@ impl Default for Payroll {
     fn default() -> Self {
         Self {
             cash: ADVANCE,
+            freight: Freight::default(),
             armory: Armory::default(),
             debt: 0,
             sold: [0; 3],
@@ -192,6 +204,17 @@ impl Payroll {
         self.meal = true;
         true
     }
+    /// Live contracts start outside. Keep the deck-only constructor for simulations.
+    pub fn deploy(&self, flight: Flight, gun: Option<Supply>) -> Option<Drill> {
+        let mut d = self.depart(flight, gun)?;
+        let m = d.shift.as_mut()?;
+        m.eva = Some(Eva::launch(
+            m.site,
+            u64::from(self.book.serial(flight).saturating_sub(1)),
+        ));
+        m.air.lock = false;
+        Some(d)
+    }
     pub fn depart(&self, flight: Flight, gun: Option<Supply>) -> Option<Drill> {
         if self.book.pending() {
             return None;
@@ -207,6 +230,12 @@ impl Payroll {
         d.squad.active = order.guards;
         let m = d.shift.as_mut()?;
         m.assignment = Some((flight, order));
+        m.air = Air::new(
+            flight,
+            self.book.done(),
+            self.freight.bonus_seconds(),
+            self.freight.cylinders > 0,
+        );
         m.canteen_call = flight == Flight::Story && self.book.done() == 0;
         m.missing = self.book.sold[flight as usize];
         if let Some(gun) = gun.or(self.armory.selected()) {
@@ -256,7 +285,7 @@ impl Payroll {
         {
             return None;
         }
-        let mut ticket = Ticket {
+        let ticket = Ticket {
             cargo: s.cargo(),
             paid: 0,
             union: self.belt.ruling == Case::Passenger,
@@ -282,7 +311,9 @@ impl Payroll {
             self.belt.sector = self.belt.sector.saturating_add(1);
             self.belt.left = RESERVES;
         }
-        ticket.paid = self.credit(ticket.gross());
+        let mut incoming = [0; 10];
+        incoming[6..].copy_from_slice(&ticket.cargo);
+        self.freight.receive(incoming);
         self.belt.ticket = Some(ticket);
         Some(ticket)
     }
@@ -325,7 +356,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON10\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n{} {} {} {}\n",
+            "NOON11\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n{} {} {} {}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -347,12 +378,13 @@ impl Payroll {
             self.book.free_save(Flight::Mine).0,
             self.book.free_save(Flight::Mine).1,
             self.book.free_save(Flight::Pit).0,
-            self.book.free_save(Flight::Pit).1,
+            self.book.free_save(Flight::Pit).1,self.freight.encode(),
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
         let mut f = raw.split_whitespace();
         let version = match f.next()?.as_bytes() {
+            b"NOON11" => 11,
             b"NOON10" => 10,
             [b'N', b'O', b'O', b'N', v @ b'1'..=b'9'] => *v - b'0',
             _ => return None,
@@ -362,7 +394,7 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             1 => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            2..=10 => (
+            2..=11 => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
@@ -430,6 +462,11 @@ impl Payroll {
                 book.restore_free(flight, f.next()?.parse().ok()?, f.next()?.parse().ok()?)?;
             }
         }
+        let freight = if version >= 11 {
+            Freight::decode(&mut f)?
+        } else {
+            Freight::default()
+        };
         (cash >= 0
             && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
             && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
@@ -441,6 +478,7 @@ impl Payroll {
             && closed < u64::MAX
             && f.next().is_none())
         .then_some(Self {
+            freight,
             armory,
             last,
             belt,
@@ -469,6 +507,9 @@ impl Payroll {
                 site,
                 missing: self.sold.get(site.index()).copied().unwrap_or_default(),
                 assignment: None,
+                eva: None,
+                entry: None,
+                air: Air::default(),
                 signal_until: 0.,
                 canteen_call: false,
                 step: 0,
@@ -514,6 +555,9 @@ impl Payroll {
         {
             return None;
         }
+        if m.air.spent {
+            self.freight.cylinders = self.freight.cylinders.saturating_sub(1);
+        }
         self.closed = m.run;
         self.market.advance();
         if m.assignment.is_some() {
@@ -525,6 +569,23 @@ impl Payroll {
         let expenses = self.cash - m.balance;
         let fulfilled = !lost && d.fulfilled();
         self.cash = m.balance;
+        // Only commissioned goods go straight to the client. All optional
+        // salvage and recovered weapons go to cargo. Standalone fixtures
+        // launched without payroll retain their old direct settlement.
+        let mut incoming = [0u8; 10];
+        let mut commissioned = m.bag;
+        if let Some((_, order)) = m.assignment.filter(|_| !lost) {
+            commissioned = if fulfilled {
+                m.bag & order.task.mask()
+            } else {
+                0
+            };
+            for (i, n) in incoming[..5].iter_mut().enumerate() {
+                *n = u8::from((m.bag & !commissioned) & (1 << i) != 0);
+            }
+            incoming[5] = m.recovered.count_ones() as u8;
+        }
+        self.freight.receive(incoming);
         let gross = if lost {
             self.debt = self.debt.saturating_add(450);
             0
@@ -536,6 +597,11 @@ impl Payroll {
                 self.site = m.site.next();
             }
             d.cargo()
+                - incoming
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &n)| i64::from(n) * self.bid(i, 0).unwrap())
+                    .sum::<i64>()
         };
         let paid = self.credit(gross);
         let mut slip = Appraisal {
@@ -545,9 +611,9 @@ impl Payroll {
             ..Default::default()
         };
         if !lost {
-            slip.bag = m.bag;
+            slip.bag = commissioned;
             slip.ore = fulfilled && matches!(m.site, Site::Mine | Site::Pit);
-            slip.trophies = m.recovered.count_ones() as u8;
+            slip.trophies = m.recovered.count_ones() as u8 - incoming[5];
             slip.live_seal = d.live_bonus() > 0;
             slip.premium = gross - slip.gross();
         }
@@ -564,6 +630,7 @@ impl Payroll {
 }
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Action {
+    Valve,
     Take(usize),
     Work(usize, bool),
     Locked,
@@ -670,6 +737,43 @@ impl Supply {
     }
 }
 impl Drill {
+    pub fn eva(&self) -> Option<&Eva> {
+        self.shift.as_ref()?.eva.as_ref()
+    }
+    pub fn eva_command(&mut self, c: eva::Command) {
+        if let Some(e) = self.shift.as_mut().and_then(|m| m.eva.as_mut()) {
+            e.command(c);
+        }
+    }
+    pub fn returned(&self) -> bool {
+        self.shift.as_ref().is_some_and(|m| m.returned)
+    }
+    pub fn eva_step(&mut self, input: eva::Input, dt: f32) {
+        if !dt.is_finite() || dt <= 0. || self.health() == 0 {
+            return;
+        }
+        let dt = dt.min(0.05);
+        let Some(m) = self.shift.as_mut().filter(|m| !m.returned) else {
+            return;
+        };
+        let Some(e) = &mut m.eva else { return };
+        let trans = e.step(input, dt);
+        let burden = (m.bag.count_ones() + m.recovered.count_ones()) as f32;
+        self.audio.alarm |= m.air.consume(dt * (1. + e.thrust * 0.45 + burden * 0.065));
+        self.squad.patient.step(dt, false);
+        if m.air.left <= 0. {
+            self.squad.patient.hypoxia(dt);
+        }
+        match trans {
+            Some(Transition::Enter(i)) => {
+                m.entry = Some(i);
+                m.eva = None;
+                m.air.lock = true;
+            }
+            Some(Transition::Dock) => m.returned = true,
+            None => {}
+        }
+    }
     pub fn weapon_name(&self) -> &'static str {
         self.shift
             .as_ref()
@@ -837,7 +941,7 @@ impl Drill {
     pub fn action(&self) -> Option<Action> {
         let (p, missing) = self.station()?;
         let manifest = self.shift.as_ref()?;
-        if self.health() == 0 || manifest.returned {
+        if self.health() == 0 || manifest.returned || manifest.eva.is_some() {
             return None;
         }
         let near = |q| p.distance(q) <= 1.15 && self.arena.line_clear(p, q);
@@ -845,6 +949,9 @@ impl Drill {
             return Some(Action::Dock);
         }
         let site = self.site()?;
+        if manifest.assignment.is_some() && !manifest.air.sealed && near(site.vent()) {
+            return Some(Action::Valve);
+        }
         site.loot()
             .into_iter()
             .enumerate()
@@ -907,7 +1014,22 @@ impl Drill {
     pub fn interact(&mut self) {
         if let (Some(a), Some(m)) = (self.action(), self.shift.as_mut()) {
             match a {
+                Action::Dock if m.entry.is_some() => {
+                    self.squad.patient.cancel();
+                    m.air.lock = false;
+                    m.eva = Some(Eva::outbound_from(m.site, m.entry.unwrap()));
+                }
                 Action::Dock => m.returned = true,
+                Action::Valve => {
+                    if m.air.closing.is_none()
+                        && !self.squad.patient.treating()
+                        && !self.weapon_frame.reloading
+                    {
+                        m.air.closing = Some(0.);
+                    } else {
+                        m.air.closing = None;
+                    }
+                }
                 Action::Locked => {}
                 Action::Work(4, false) if matches!(m.site, Site::Mine | Site::Pit) => {
                     if self.bore.is_some() {
@@ -1268,7 +1390,7 @@ mod voyage_tests {
             .take(7)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON10", "NOON8", 1);
+            .replacen("NOON11", "NOON8", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let base = old.replacen("NOON8", "NOON9", 1);
         for tail in [
@@ -1342,7 +1464,10 @@ mod voyage_tests {
         assert!(!d.guide_powered());
         d.player.position = SPAWN;
         d.interact();
-        assert_eq!(pay.settle(&d).unwrap().gross, 80);
+        assert_eq!(pay.settle(&d).unwrap().gross, 0);
+        assert_eq!(pay.freight.count(0), 1);
+        assert!(pay.dispatch(pay.waybill(freight::Order::Clear).unwrap()));
+        assert_eq!(pay.cash, ADVANCE + 80);
         pay = Payroll::decode(&pay.encode()).unwrap();
         assert!(!pay.book.vault_powered());
         let mut d = pay.depart(Flight::Vault, None).unwrap();
@@ -1378,8 +1503,13 @@ mod voyage_tests {
         assert_eq!(d.weapon_name(), "C24");
         d.player.position = SPAWN;
         d.interact();
-        assert_eq!(p.settle(&d).unwrap().gross, 8 * 180);
-        assert_eq!(p.last.unwrap().trophies, 8);
+        assert_eq!(p.settle(&d).unwrap().gross, 0);
+        assert_eq!(p.freight.count(5), 8);
+        let ticket = p.waybill(freight::Order::Clear).unwrap();
+        assert_eq!(ticket.gross, 8 * 180);
+        assert!(p.dispatch(ticket));
+        assert!(!p.dispatch(ticket));
+        assert_eq!(p.last.unwrap().trophies, 0);
         assert_eq!(Payroll::decode(&p.encode()), Some(p));
     }
 
@@ -1392,7 +1522,7 @@ mod voyage_tests {
             .take(6)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON10", "NOON7", 1);
+            .replacen("NOON11", "NOON7", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let mut d = p.depart(Flight::Relay, None).unwrap();
         assert_eq!(d.objective(), Some((1, true)));
@@ -1547,7 +1677,10 @@ mod voyage_tests {
         d.player.position = SPAWN;
         d.interact();
         assert!(!d.guide_powered());
-        assert_eq!(pay.settle(&d).unwrap().gross, 80);
+        assert_eq!(pay.settle(&d).unwrap().gross, 0);
+        assert_eq!(pay.freight.count(0), 1);
+        assert!(pay.dispatch(pay.waybill(freight::Order::Clear).unwrap()));
+        assert_eq!(pay.cash, ADVANCE + 80);
         pay = Payroll::decode(&pay.encode()).unwrap();
         assert_eq!(
             pay.depart(Flight::Ferry, None)
@@ -1657,7 +1790,7 @@ mod voyage_tests {
             .take(9)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON10", "NOON9", 1);
+            .replacen("NOON11", "NOON9", 1);
         assert_eq!(Payroll::decode(&legacy), Some(p.clone()));
         for (flight, expected) in [(Flight::Mine, 590), (Flight::Pit, 870)] {
             let mut d = p.depart(flight, None).unwrap();

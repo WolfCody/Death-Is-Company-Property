@@ -3,6 +3,8 @@
 use company_game::ship::{fixtures, Port};
 #[path = "dock.rs"]
 mod dock;
+#[path = "exterior.rs"]
+mod exterior;
 #[path = "field.rs"]
 mod field;
 #[path = "freezer.rs"]
@@ -246,6 +248,17 @@ impl Default for Hull {
                         let c = if i == 0 { LIME } else { GOLD };
                         h.block([cx, y + 0.18, 1.164], [1.08, 0.36, 0.54], DARK, 0);
                         h.panel([cx, y - 0.004, 1.17], [0.96, 0.416], c, 3);
+                        h.panel([cx, y - 0.008, 1.321], [0.96, 0.10], DARK, 0);
+                        let label = match i {
+                            -1 => "ДВИГАТЕЛЬ",
+                            0 => "КУРС / 06",
+                            _ => "КИСЛОРОД",
+                        };
+                        h.stencil([cx, y - 0.011, 1.32], label, 0.008, c, false);
+                        h.block([cx, y + 0.037, 1.453], [1.08, 0.23, 0.042], IRON, 0);
+                        for side in [-1., 1.] {
+                            h.panel([cx + side * 0.51, y - 0.007, 1.12], [0.013, 0.271], c, 1);
+                        }
                         for j in 0..7 {
                             let k = cx - 0.43 + j as f32 * 0.133;
                             h.block([k, y - 0.29, 0.983], [0.095, 0.19, 0.05], DARK, 0);

@@ -15,7 +15,7 @@ def adb(*args):
 
 
 def wait_log(pattern, start=0):
-    for _ in range(60):
+    for _ in range(135):
         logs = adb("logcat", "-d", "-s", "CompanyProperty:V", "RustStdoutStderr:V", "AndroidRuntime:E").decode(errors="replace")
         hit = re.search(pattern, logs[start:])
         if hit:
@@ -96,6 +96,21 @@ tap(105, 150, terminal)
 dock, cursor = on_panel("Dock", cursor)
 time.sleep(0.5)
 screen("01-dock")
+tap(50, 96, dock)
+guide, cursor = on_panel(r"Bridge\(Induction\)", cursor)
+screen("01-guide")
+tap(45, 210, guide)
+dock, cursor = on_panel("Dock", cursor)
+tap(50, 64, dock)
+cargo, cursor = on_panel(r"Bridge\(Cargo\(0\)\)", cursor)
+screen("01-freight")
+tap(245, 165, cargo)
+quote, cursor = on_panel(r"Bridge\(Ship\(", cursor)
+screen("01-air-quote")
+tap(45, 210, quote)
+cargo, cursor = on_panel(r"Bridge\(Cargo\(0\)\)", cursor)
+tap(50, 210, cargo)
+dock, cursor = on_panel("Dock", cursor)
 tap(410, 74, dock)
 market, cursor = on_panel("Exchange", cursor)
 screen("01-market")
@@ -180,6 +195,22 @@ for name, weapon in [("NOON", "PM"), ("FERRY", "PM"), ("TANKER", "PM"), ("RELAY"
     _, cursor = wait_log(LOG + " site " + name + " weapon " + weapon, cursor)
     shift, cursor = on_panel("Drill", cursor)
     time.sleep(0.25)
+    screen("eva-" + name)
+    # First-visit service collars, counting from the middle transponder.
+    cycles = {"NOON": 1, "FERRY": 2, "TANKER": 1, "RELAY": 0, "VAULT": 1, "VEIN-12": 2, "RED PIT": 1}
+    if name == "NOON":
+        tap(430, 100, shift)
+        _, cursor = wait_log(LOG + " at hatch false", cursor)
+        tap(430, 25, shift)
+        screen("eva-rupture")
+    for _ in range(cycles[name]):
+        tap(430, 60, shift)
+    tap(430, 100, shift)
+    _, cursor = wait_log(LOG + " at hatch true", cursor)
+    screen("hatch-" + name)
+    tap(430, 186, shift)
+    _, cursor = wait_log(LOG + " pressurised", cursor)
+    shift, cursor = on_panel("Drill", cursor)
     screen("site-" + name)
     if name == "RELAY":
         tap(436, 31, shift)
@@ -190,6 +221,13 @@ for name, weapon in [("NOON", "PM"), ("FERRY", "PM"), ("TANKER", "PM"), ("RELAY"
         _, cursor = wait_log(LOG + " pm 7 24", cursor)
         screen("site-noon-pm")
     tap(387, 52, shift)
+    _, cursor = wait_log(LOG + r" ship Exterior", cursor)
+    shift, cursor = on_panel("Drill", cursor)
+    if name == "NOON":
+        screen("eva-return")
+    tap(430, 100, shift)
+    _, cursor = wait_log(LOG + " at hatch true", cursor)
+    tap(430, 186, shift)
     dock, cursor = on_panel("Dock", cursor)
     tap(400, 138, dock)
     home, cursor = on_panel(r"Bridge\(Home\)", cursor)

@@ -213,7 +213,7 @@ impl Default for Drill {
 
 impl Drill {
     pub fn step(&mut self, input: DrillInput, dt: f32) {
-        if !dt.is_finite() || dt <= 0.0 {
+        if self.eva().is_some() || self.returned() || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         let dt = dt.min(0.05);
@@ -348,14 +348,17 @@ impl Drill {
         if self.weapon_frame.reload_finished {
             self.audio.reload |= 4;
         }
-        let cutting = self.advance_bore(
-            dt,
-            busy || input.fire
-                || input.reload
-                || input.jump
-                || input.treatment != 0
-                || self.weapon_frame.reloading,
-        );
+        let interrupted = busy
+            || input.fire
+            || input.reload
+            || input.jump
+            || input.treatment != 0
+            || self.weapon_frame.reloading;
+        self.breathe(dt, sprint && speed > 0.6, interrupted || speed > 0.35);
+        if self.health() == 0 {
+            return;
+        }
+        let cutting = self.advance_bore(dt, interrupted);
         let firing_view = self.weapon_frame.shot.map(|_| self.view());
         if let Some(shot) = self.weapon_frame.shot {
             self.visual_bolt_left = 0.050;
@@ -515,6 +518,9 @@ impl Drill {
     }
 
     pub fn suspend_motion(&mut self) {
+        if let Some(m) = self.shift.as_mut() {
+            m.air.closing = None;
+        }
         self.bore = None;
         self.mass = Body::default();
         self.hold = Hold::default();

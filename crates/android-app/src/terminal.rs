@@ -94,6 +94,7 @@ impl CameraSample {
 struct AppUi {
     terminal: Terminal,
     ship: company_ui::ship::Ship,
+    visor: company_ui::eva::Visor,
     readout: SuitReadout,
     paused_shift: Option<Drill>,
     controls: Controls,
@@ -120,7 +121,10 @@ impl AppUi {
     #[cfg(all(target_os = "android", feature = "device-smoke"))]
     fn log_view(&mut self, v: Viewport) {
         let screen = self.terminal.screen();
-        let scene = self.ship.scene();
+        let scene = self.exterior().map_or_else(
+            || self.ship.scene(),
+            |e| company_ui::ship::Scene::Exterior(e.site),
+        );
         if self.smoke_view != Some((screen, v, scene)) {
             self.smoke_view = Some((screen, v, scene));
             log::warn!("COMPANY_SMOKE ship {scene:?}");
@@ -134,6 +138,9 @@ impl AppUi {
         }
     }
 
+    fn exterior(&self) -> Option<&company_game::eva::Eva> {
+        self.drill.as_ref()?.eva()
+    }
     fn is_drill(&self) -> bool {
         self.terminal.screen() == Screen::Drill
     }
@@ -174,6 +181,7 @@ impl AppUi {
         self.alpha = 1.;
         self.terminal.cancel();
         self.ship.cancel();
+        self.visor.cancel();
         self.controls.cancel();
         if let Some(drill) = &mut self.drill {
             drill.suspend_motion();
@@ -214,6 +222,16 @@ impl AppUi {
     }
 
     fn pointer_move(&mut self, id: i32, [x, y]: [f32; 2], viewport: Option<Viewport>) {
+        if self.exterior().is_some() {
+            if let Some(v) = viewport {
+                self.visor.moved(
+                    id,
+                    v.local_xy(x, y),
+                    self.terminal.settings().look.multiplier(),
+                );
+            }
+            return;
+        }
         if self.walking() {
             if let Some(v) = viewport {
                 self.ship.moved(
@@ -246,6 +264,22 @@ impl AppUi {
         viewport: Option<Viewport>,
         landscape: bool,
     ) {
+        if self.exterior().is_some() {
+            let Some(v) = viewport.filter(|_| landscape) else {
+                self.visor.cancel();
+                return;
+            };
+            let point = v.local_xy(x, y);
+            if down {
+                self.visor.down(id, point);
+            } else {
+                self.pointer_move(id, [x, y], viewport);
+                if self.visor.up(id, point, self.drill.as_mut().unwrap()) {
+                    self.back();
+                }
+            }
+            return;
+        }
         if self.walking() {
             if !landscape || viewport.is_none() {
                 self.ship.cancel();
@@ -305,7 +339,9 @@ impl AppUi {
                             let finish = d.health() == 0
                                 || d.action() == Some(company_game::drill::shift::Action::Dock);
                             d.interact();
-                            if finish {
+                            if finish && d.eva().is_some() {
+                                self.cancel();
+                            } else if finish {
                                 self.back();
                             }
                         }
@@ -409,6 +445,26 @@ impl AppUi {
                 footsteps: u8::from(self.ship.tick()),
                 ..DrillAudio::default()
             };
+        }
+        if let Some(d) = self.drill.as_mut().filter(|d| d.eva().is_some()) {
+            #[cfg(all(target_os = "android", feature = "device-smoke"))]
+            let approaching = d.eva().unwrap().assist;
+            self.visor.tick(d, TICK.as_secs_f32(), remaining);
+            #[cfg(all(target_os = "android", feature = "device-smoke"))]
+            if approaching && d.eva().is_some_and(|e| !e.assist) {
+                log::warn!("COMPANY_SMOKE at hatch {}", d.eva().unwrap().ready());
+            }
+            let audio = d.take_audio();
+            if d.health() == 0 || d.returned() {
+                self.back();
+            } else if d.eva().is_none() {
+                self.visor.cancel();
+                self.previous = None;
+                self.controls.cancel();
+                #[cfg(all(target_os = "android", feature = "device-smoke"))]
+                log::warn!("COMPANY_SMOKE pressurised");
+            }
+            return audio;
         }
         let input = self.controls.take_step(remaining);
         #[cfg(all(target_os = "android", feature = "device-smoke"))]
@@ -567,6 +623,20 @@ impl AppUi {
     }
 
     fn frame(&mut self, landscape: bool) {
+        if let Some((d, e)) = self.drill.as_ref().and_then(|d| Some((d, d.eva()?))) {
+            if !landscape {
+                hud::rotate_notice(&mut self.pixels);
+                return;
+            }
+            self.scene.ship_fallback(
+                &mut self.pixels,
+                company_ui::eva::camera(e),
+                company_ui::ship::Scene::Exterior(e.site),
+                company_ui::eva::flags(e),
+            );
+            self.visor.render(d, &mut self.pixels);
+            return;
+        }
         if self.walking() {
             if !landscape {
                 hud::rotate_notice(&mut self.pixels);
@@ -611,6 +681,7 @@ impl AppUi {
         Self {
             terminal: Terminal::default(),
             ship: Default::default(),
+            visor: Default::default(),
             paused_shift: None,
             readout: SuitReadout {
                 health: contract.player.health.clamp(0., 100.) as u8,
@@ -687,7 +758,20 @@ impl GpuWindow {
         } else {
             0
         });
-        if live && ui.walking() {
+        if let Some(e) = ui.exterior().filter(|_| live) {
+            self.hud.fill([0; 4]);
+            ui.visor.render(ui.drill.as_ref().unwrap(), &mut self.hud);
+            self.scene.ship(
+                viewport,
+                company_ui::eva::camera(e),
+                company_ui::ship::Scene::Exterior(e.site),
+                company_ui::eva::flags(e),
+                RgbaLayer {
+                    size: [hud::WIDTH as i32, hud::HEIGHT as i32],
+                    pixels: &self.hud,
+                },
+            )?;
+        } else if live && ui.walking() {
             self.hud.fill([0; 4]);
             ui.ship.overlay(&ui.terminal, &mut self.hud);
             self.scene.ship(
@@ -704,7 +788,9 @@ impl GpuWindow {
             let CameraSample { camera, weapon } = ui.sample(d);
             self.hud.fill([0; 4]);
             AppUi::battle_hud(d, &ui.controls, &mut self.hud);
-            hud::frame_counter(&mut self.hud, ui.render_fps, true);
+            if !ui.controls.presentation_flags().2 {
+                hud::frame_counter(&mut self.hud, ui.render_fps, true);
+            }
             self.fighters.clear();
             self.fighters.extend(d.enemy_frames().map(|a| EnemyPose {
                 pos: [a.pos.x, a.pos.y],
@@ -744,6 +830,7 @@ impl GpuWindow {
                 traces: &ui.traces,
                 smoke: &self.smoke,
                 time: d.elapsed(),
+                leak: d.air().map_or(0., |a| a.warning()),
                 bodycam: ui.terminal.settings().bodycam,
                 foreground: weapon,
                 optics: d.bodycam_optics(),
@@ -1052,7 +1139,11 @@ pub fn run(app: AndroidApp) {
             }
         }
         if active && active_now {
-            accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
+            // In vacuum the suit has no AI or live ballistics. Permit longer catch-up
+            // on portable GPUs without simulating past an airlock transition.
+            let vacuum = ui.exterior().is_some();
+            accumulated =
+                (accumulated + now.duration_since(clock)).min(TICK * if vacuum { 24 } else { 4 });
             while accumulated >= TICK {
                 #[cfg(feature = "device-smoke")]
                 let aiming = ui.drill.as_ref().is_some_and(|d| d.sight() >= 1.);
@@ -1077,7 +1168,7 @@ pub fn run(app: AndroidApp) {
                         log::warn!("COMPANY_SMOKE reload");
                     }
                 }
-                let cabin = ui.ship.take_signal();
+                let cabin = ui.visor.take_signal().or_else(|| ui.ship.take_signal());
                 if events.shot || events.hostile.is_some() || events.alarm {
                     contact_until = now + Duration::from_secs(5);
                 }
@@ -1117,6 +1208,10 @@ pub fn run(app: AndroidApp) {
                     }
                 }
                 accumulated -= TICK;
+                if vacuum && ui.exterior().is_none() {
+                    accumulated = Duration::ZERO;
+                    break;
+                }
             }
         } else {
             accumulated = Duration::ZERO;
@@ -1132,6 +1227,7 @@ pub fn run(app: AndroidApp) {
             use wolf_engine::noon::Site;
             let cue = match ui.terminal.screen() {
                 _ if !prefs.music => Cue::Off,
+                Screen::Drill if ui.exterior().is_some() => Cue::Orbit,
                 Screen::Drill if now < contact_until => Cue::Contact,
                 Screen::Drill => match ui.drill.as_ref().and_then(Drill::site) {
                     Some(Site::Mine) => Cue::Vein,
@@ -1220,7 +1316,11 @@ fn fit(
 #[cfg(target_os = "android")]
 fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     ui.frame(window.width() > window.height());
-    if ui.active_scene() && window.width() > window.height() {
+    if ui.active_scene()
+        && ui.exterior().is_none()
+        && window.width() > window.height()
+        && !ui.controls.presentation_flags().2
+    {
         hud::frame_counter(&mut ui.pixels, ui.render_fps, false);
     }
     let size = ui.frame_size();
@@ -1334,6 +1434,74 @@ mod tests {
         ui.pointer_move(id, physical(v, local), Some(v));
     }
 
+    // Navigate by the same on-screen keys as a handset. Unknown or broken
+    // collars must actually be inspected before the player moves to the next.
+    fn cross_space(ui: &mut AppUi) {
+        assert!(ui.exterior().is_some());
+        for _ in 0..3 {
+            tap(ui, 430., 100.);
+            for _ in 0..2000 {
+                ui.step();
+                if !ui.exterior().unwrap().assist {
+                    break;
+                }
+            }
+            if ui.exterior().unwrap().ready() {
+                let inbound = ui.exterior().unwrap().returning;
+                tap(ui, 430., 186.);
+                for _ in 0..200 {
+                    ui.step();
+                    if ui.exterior().is_none() {
+                        break;
+                    }
+                }
+                assert!(ui.exterior().is_none());
+                if inbound {
+                    assert_eq!(ui.terminal.screen(), Screen::Dock);
+                }
+                return;
+            }
+            tap(ui, 430., 60.);
+        }
+        panic!("no usable pressure lock");
+    }
+
+    #[test]
+    fn eva_touch_pause_resume_and_tug_abort() {
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        for (x, y) in [(170., 155.), (110., 75.), (285., 208.)] {
+            tap(&mut ui, x, y);
+        }
+        ui.frame(true);
+        assert!(ui.pixels.iter().all(|c| c[3] == 255));
+        edge(&mut ui, 1, [55., 130.], true);
+        edge(&mut ui, 2, [47., 58.], true);
+        edge(&mut ui, 3, [230., 80.], true);
+        move_touch(&mut ui, 3, [249., 77.]);
+        for _ in 0..48 {
+            assert!(!ui.step().shot);
+        }
+        ui.cancel();
+        let e = ui.exterior().unwrap();
+        let pos = e.position;
+        assert!(pos[1] > 0. && pos[2] > 0. && e.yaw > 0.);
+        tap(&mut ui, 38., 20.);
+        assert!(ui.terminal.paused);
+        tap(&mut ui, 105., 150.);
+        assert_eq!(ui.exterior().unwrap().position, pos);
+        tap(&mut ui, 420., 140.);
+        for _ in 0..500 {
+            ui.step();
+        }
+        assert!(ui.exterior().unwrap().ready());
+        tap(&mut ui, 430., 186.);
+        for _ in 0..160 {
+            ui.step();
+        }
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+    }
     #[test]
     fn bridge_equips_each_selected_weapon_on_first_flight_and_keeps_it_on_pause() {
         for (y, weapon, mag, cost) in [
@@ -1351,6 +1519,7 @@ mod tests {
             tap(&mut ui, 60., 156.);
             tap(&mut ui, 280., 210.);
             tap(&mut ui, 280., 210.);
+            cross_space(&mut ui);
             let d = ui.drill.as_ref().unwrap();
             assert_eq!(d.weapon_name(), weapon);
             assert_eq!(d.ammo(), (mag, if weapon == "VK8" { 16 } else { mag }));
@@ -1360,6 +1529,9 @@ mod tests {
             tap(&mut ui, 105., 150.);
             assert_eq!(ui.drill.as_ref().unwrap().weapon_name(), weapon);
             tap(&mut ui, 387., 52.);
+            if ui.exterior().is_some() {
+                cross_space(&mut ui);
+            }
             assert_eq!(ui.terminal.payroll.cash, 240 - cost);
         }
     }
@@ -1389,6 +1561,7 @@ mod tests {
         for (x, y) in [(170., 155.), (117., 166.), (280., 210.)] {
             tap(&mut ui, x, y);
         }
+        cross_space(&mut ui);
         let d = ui.drill.as_ref().unwrap();
         assert_eq!(d.site().unwrap().name(), "VAULT");
         assert_eq!(d.hostile_count(), 8);
@@ -1397,6 +1570,9 @@ mod tests {
         assert!(d.shotgun());
         ui.frame(true);
         tap(&mut ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(&mut ui);
+        }
         assert_eq!(ui.terminal.payroll.cash, 0);
         assert_eq!(ui.terminal.payroll.last.unwrap().expenses, 0);
     }
@@ -1407,6 +1583,7 @@ mod tests {
         for (x, y) in [(170., 155.), (120., 130.), (280., 210.)] {
             tap(&mut ui, x, y);
         }
+        cross_space(&mut ui);
         let d = ui.drill.as_ref().unwrap();
         assert_eq!(d.site().unwrap().name(), "RELAY");
         assert_eq!(d.hostile_count(), 6);
@@ -1457,6 +1634,9 @@ mod tests {
         }
         ui.frame(true);
         tap(ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(ui);
+        }
     }
 
     fn board() -> AppUi {
@@ -1514,7 +1694,8 @@ mod tests {
             );
             ui.frame(true);
             ui.back();
-            assert_eq!(ui.terminal.payroll.cash, 288);
+            assert_eq!(ui.terminal.payroll.cash, 240);
+            assert_eq!(ui.terminal.payroll.freight.count(6), 1);
         }
     }
 
@@ -1627,6 +1808,7 @@ mod tests {
         assert_eq!(ui.ship.walk.nearest(), Some(Port::Hatch));
         tap(&mut ui, 390., 181.);
         tap(&mut ui, 280., 210.);
+        cross_space(&mut ui);
         assert!(ui.is_live_drill());
         for _ in 0..3 {
             follow_guide(&mut ui);
@@ -1720,6 +1902,9 @@ mod tests {
         start_job(&mut ui);
         walk(&mut ui, 0., -42., 42);
         tap(&mut ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(&mut ui);
+        }
         let d = ui.drill.as_ref().unwrap();
         assert_eq!(d.objective(), Some((1, false)));
         assert_eq!(d.cargo(), 0);
@@ -1738,6 +1923,9 @@ mod tests {
         tap(&mut ui, 155., 160.);
         assert_eq!(ui.drill.as_ref().unwrap().ammo(), (30, 30));
         tap(&mut ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(&mut ui);
+        }
         assert_eq!(ui.terminal.payroll.cash, 40);
     }
     fn dispatch(ui: &mut AppUi) {
@@ -1751,6 +1939,7 @@ mod tests {
         tap(ui, 65., 155.);
         tap(ui, 285., 208.);
         tap(ui, 285., 208.);
+        cross_space(ui);
     }
     #[test]
     fn shift_pauses_across_lab_and_returns_with_cargo() {
@@ -1759,9 +1948,13 @@ mod tests {
         tap(&mut ui, 170., 155.);
         tap(&mut ui, 110., 75.);
         tap(&mut ui, 285., 208.);
+        cross_space(&mut ui);
         assert_eq!(ui.drill.as_ref().unwrap().site().unwrap().name(), "FERRY");
         walk(&mut ui, 0., -42., 42);
         tap(&mut ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(&mut ui);
+        }
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         tap(&mut ui, 384., 199.);
         assert!(ui.terminal.paused);
@@ -1774,8 +1967,12 @@ mod tests {
         assert_eq!(ui.drill.as_ref().unwrap().cargo(), 80);
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
+        if ui.exterior().is_some() {
+            cross_space(&mut ui);
+        }
         assert_eq!(ui.terminal.screen(), Screen::Dock);
-        assert_eq!(ui.terminal.payroll.last.unwrap().gross(), 80);
+        assert_eq!(ui.terminal.payroll.last.unwrap().gross(), 0);
+        assert_eq!(ui.terminal.payroll.freight.count(0), 1);
         for _ in 0..2 {
             tap(&mut ui, 400., 104.);
             assert_eq!(
@@ -1786,7 +1983,31 @@ mod tests {
             assert_eq!(ui.terminal.screen(), Screen::Dock);
         }
         assert_eq!(ui.terminal.payroll.book.done(), 0);
-        assert_eq!(ui.terminal.payroll.cash, 240 + 80);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 50., 64.);
+        assert_eq!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Cargo(0))
+        );
+        tap(&mut ui, 71., 61.);
+        tap(&mut ui, 83., 84.);
+        assert!(matches!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Ship(_))
+        ));
+        tap(&mut ui, 43., 210.);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 44., 214.);
+        tap(&mut ui, 240., 100.);
+        tap(&mut ui, 200., 210.);
+        assert!(matches!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Sent(_))
+        ));
+        assert_eq!(ui.terminal.payroll.cash, 420);
+        tap(&mut ui, 200., 210.);
+        assert_eq!(ui.terminal.payroll.freight.total(), 0);
+        assert_eq!(ui.terminal.payroll.cash, 420);
         assert!(!ui.terminal.paused);
     }
 
@@ -1874,6 +2095,7 @@ mod tests {
         for (x, y) in [(170., 155.), (120., 130.), (280., 210.)] {
             tap(&mut ui, x, y);
         }
+        cross_space(&mut ui);
         ui.frame(true);
         tap(&mut ui, 147., 133.); // WRAP x2
         tap(&mut ui, 147., 133.); // another pack on the same sortie
@@ -2198,6 +2420,7 @@ mod tests {
             for (x, y) in [(170., 155.), (262., row), (280., 210.)] {
                 tap(&mut ui, x, y);
             }
+            cross_space(&mut ui);
             let d = ui.drill.as_ref().unwrap();
             assert_eq!(d.hostile_count(), count);
             let initial = d.view();

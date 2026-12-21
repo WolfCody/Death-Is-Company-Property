@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PT-6 bridge. The same keys paint the controls and route touch releases.
 use super::*;
+use company_game::drill::shift::freight::Quote;
+#[path = "cargo_desk.rs"]
+mod cargo_desk;
 use company_game::{
     drill::{
         shift::{Refusal, ITEMS},
@@ -14,6 +17,11 @@ pub enum Deck {
     #[default]
     Home,
     Appraisal,
+    Induction,
+    Cargo(usize),
+    Lot(usize),
+    Ship(Quote),
+    Sent(Quote),
     Handover,
     Scan,
     Order(Flight),
@@ -75,7 +83,7 @@ impl Terminal {
     pub fn depart(&mut self) -> Drill {
         let gun = self.gun.take();
         self.payroll
-            .depart(self.flight, gun)
+            .deploy(self.flight, gun)
             .expect("validated bridge order")
     }
     pub fn arrive(&mut self) {
@@ -95,7 +103,10 @@ impl Terminal {
         }
         let dest = match page {
             Manifest if self.from_ship => return Screen::Walk,
-            Home | Manifest | Appraisal => return Screen::Dock,
+            Lot(i) => Cargo(i / 5),
+            Ship(q) => cargo_desk::origin(q.order),
+            Sent(_) => Cargo(0),
+            Home | Manifest | Appraisal | Cargo(_) | Induction => return Screen::Dock,
             Order(
                 Flight::Ferry
                 | Flight::Tanker
@@ -122,6 +133,16 @@ impl Terminal {
         };
         self.notice = None;
         match button {
+            Button::Authorize(ticket) if page == Deck::Ship(ticket) => {
+                if self.payroll.dispatch(ticket) {
+                    if self.gun_label(self.loadout()).1 > self.payroll.cash {
+                        self.gun = None;
+                    }
+                    self.screen = Screen::Bridge(Deck::Sent(ticket));
+                } else {
+                    self.screen = Screen::Bridge(Deck::Cargo(0));
+                }
+            }
             Button::Walk => {
                 self.counter = None;
                 self.from_ship = true;
@@ -199,12 +220,18 @@ impl Terminal {
         let back = rect(12, 190, 91, 40);
         let done = rect(111, 190, 237, 40);
         match page {
+            Induction => {
+                key(back, Back, "< В ДОК", MUTED);
+                key(done, Page(Cargo(0)), "ПЕРЕЙТИ В КАРГО >", TEAL);
+            }
+            Cargo(_) | Lot(_) | Ship(_) | Sent(_) => self.cargo_keys(page, &mut key),
             Appraisal => {
                 key(back, Back, "< В ДОК", MUTED);
                 if book.pending() {
                     key(done, Page(Manifest), "ОТКРЫТЬ МАНИФЕСТ >", AMBER);
                 } else {
-                    key(done, Button::Walk, "НА ПТ-6 >", TEAL);
+                    key(rect(109, 190, 113, 40), Page(Cargo(0)), "КАРГО >", AMBER);
+                    key(rect(229, 190, 119, 40), Button::Walk, "НА ПТ-6 >", TEAL);
                 }
             }
             Home => {
@@ -282,7 +309,7 @@ impl Terminal {
                     if self.from_ship && !self.at_hatch {
                         "К ШЛЮЗУ >"
                     } else {
-                        "ВЫСАДКА >"
+                        "В КОСМОС >"
                     },
                     AMBER,
                 );
@@ -503,10 +530,34 @@ impl Terminal {
     pub(super) fn render_bridge(&self, c: &mut Canvas, page: Deck) {
         use Deck::*;
         let book = &self.payroll.book;
-        for y in 0..240 {
-            c.fill(rect(0, y, 360, 1), [46 + (y / 5) as u8, 10, 15, 255]);
+        // The status rail stays fixed across all ship instruments.
+        for y in 0usize..240 {
+            let l = (106 - y.abs_diff(110).min(106)) / 5 + if y % 3 == 0 { 0 } else { 5 };
+            c.fill(rect(0, y, 360, 1), [36 + l as u8, 9, 18, 255]);
         }
-        c.fill(rect(0, 0, 360, 26), [42, 39, 41, 255]);
+        for x in [3, 356] {
+            c.fill(rect(x, 27, 1, 207), [107, 38, 43, 255]);
+            for y in (32..230).step_by(16) {
+                c.fill(rect(x - 1, y, 3, 1), [161, 75, 57, 255]);
+            }
+        }
+        for j in 0..24 {
+            let x = 12 + j * 14;
+            c.fill(
+                rect(x, 235, 11, 2),
+                if j < 4 {
+                    [198, 78, 50, 255]
+                } else {
+                    [98, 36, 44, 255]
+                },
+            );
+        }
+        c.fill(rect(0, 0, 360, 25), [13, 19, 26, 255]);
+        c.fill(rect(0, 0, 360, 1), [87, 97, 100, 255]);
+        c.fill(rect(0, 22, 360, 3), [29, 39, 48, 255]);
+        for x in [144, 148, 152] {
+            c.fill(rect(x, 8, 2, 10), EDGE);
+        }
         c.fill(rect(0, 25, 360, 1), EDGE);
         c.fill(rect(12, 8, 4, 9), AMBER);
         c.text(
@@ -531,6 +582,33 @@ impl Terminal {
             c.text(348 - cash.chars().count() * 8, 9, &cash, 1, TEAL);
         }
         match page {
+            Induction => {
+                c.text(16, 35, "ПАМЯТКА   /   СМЕНА НА СТАНЦИИ", 1, AMBER);
+                for (i, line) in [
+                    "01   ПУЛЬТ > СКАНЕР > ПАРОМ БЕЗ ОХРАНЫ",
+                    "     ЦЕЛЬ > ПОДЛЁТ. КРАСНЫЙ? СКАН.",
+                    "02   ЗЕЛЁНЫЙ > ВХОД. ИЩИ РАМКУ.",
+                    "     ПРИ УТЕЧКЕ МАЯК СЛЫШИТ ОХРАНА.",
+                    "     СНЯЛ COIL? ТИШЕ, НО О2 УХОДИТ.",
+                    "03   ИЩИ + НА КАРТЕ. НАЖМИ SEAL.",
+                    "     СТОЙ 2 С. ШЛЮЗ ТОЖЕ ДАЁТ ВОЗДУХ.",
+                    "04   ВКД > ПОДЛЁТ > ВХОД НА ПТ-6.",
+                    "     В КАРГО МЕНЯЙ ЛОМ НА КР ИЛИ О2.",
+                    "     2 И 5 ЗАЯВОК ДАЮТ +10 И +20 С О2.",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    c.text(
+                        16,
+                        52 + i * 13,
+                        line,
+                        1,
+                        if line.starts_with('0') { TEAL } else { WHITE },
+                    );
+                }
+            }
+            Cargo(_) | Lot(_) | Ship(_) | Sent(_) => self.cargo_draw(c, page),
             Appraisal => self.assessment(c),
             Home => {
                 tug(c);
@@ -624,7 +702,7 @@ impl Terminal {
                         route.push_str(" > ");
                     }
                 }
-                route.push_str("DOCK");
+                route.push_str("ВКД");
                 c.text(16, 119, &route, 1, TEAL);
                 c.text(
                     16,
@@ -646,10 +724,22 @@ impl Terminal {
                             TEAL,
                         );
                     } else {
-                        c.text(16, 151, "COIL ПРОДАНА / СЕТЬ ОТКЛЮЧЕНА", 1, RED);
+                        c.text(16, 151, "COIL СНЯТА / СЕТЬ ОТКЛЮЧЕНА", 1, RED);
                     }
                 } else {
-                    c.text(16, 151, "ПУНКТИР К ЦЕЛИ / БИРЮЗОВЫЙ ШЛЮЗ", 1, MUTED);
+                    let f = &self.payroll.freight;
+                    let air = company_game::drill::shift::Air::capacity_for(
+                        flight,
+                        book.done(),
+                        f.bonus_seconds(),
+                    );
+                    c.text(
+                        16,
+                        151,
+                        &format!("О2 {air} С / БАЛЛОНЫ {} / + ВЕНТИЛЬ", f.cylinders),
+                        1,
+                        TEAL,
+                    );
                 }
                 let (name, price) = self.gun_label(self.loadout());
                 c.text(
@@ -839,6 +929,9 @@ impl Terminal {
                     k.color
                 },
             );
+            if !down {
+                c.key_light(r, k.color);
+            }
             let w = k.label.chars().count() * 8;
             c.text(
                 r.x + r.w.saturating_sub(w) / 2,

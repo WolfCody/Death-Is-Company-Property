@@ -97,6 +97,12 @@ impl Default for Condition {
 
 impl Condition {
     /// A single monotonically non-increasing projection for the old death/spectator code.
+    pub fn hypoxia(&mut self, dt: f32) {
+        if dt.is_finite() && dt > 0. {
+            self.breath = 0.;
+            self.tissue[CHEST] = (self.tissue[CHEST] - dt * 6.).max(0.);
+        }
+    }
     pub fn vitality(&self) -> i32 {
         if self.tissue[HEAD] <= 0. || self.tissue[CHEST] <= 0. || self.blood <= 22. {
             return 0;

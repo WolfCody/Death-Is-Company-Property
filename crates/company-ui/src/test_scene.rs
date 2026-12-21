@@ -42,7 +42,8 @@ pub struct SceneRenderer {
     depth: Vec<f32>,
     station: Option<(wolf_engine::noon::Site, u8)>,
     post_scratch: Vec<Color>,
-    hull: [Option<crate::ship::Hull>; 4],
+    hull: [Option<crate::ship::Hull>; 5],
+    exterior: Option<crate::ship::Scene>,
 }
 
 impl SceneRenderer {
@@ -62,11 +63,22 @@ impl SceneRenderer {
         self.depth.resize(out.len(), 0.);
         self.depth.fill(0.);
         let mut view = Raster::new(out, &mut self.depth, WIDTH, HEIGHT, camera);
+        if matches!(scene, crate::ship::Scene::Exterior(_)) && self.exterior != Some(scene) {
+            self.exterior = Some(scene);
+            self.hull[scene.index()] = None;
+        }
         let mesh = self.hull[scene.index()].get_or_insert_with(|| scene.hull());
         for face in &mesh.faces {
             let [a, b, c, _] = face.corners;
             let mut color = face.color;
             match face.material {
+                40..=42 => {
+                    color = match (links >> ((face.material - 40) * 2)) & 3 {
+                        0 => [241, 178, 62],
+                        1 => [79, 254, 184],
+                        _ => [255, 63, 38],
+                    }
+                }
                 30..=35 if links & (1 << (face.material - 30)) != 0 => continue,
                 20..=23 if links & (1 << (face.material - 20)) != 0 => color = [44, 36, 39],
                 10..=15 if links & (1 << (face.material - 10)) == 0 => color = [41, 57, 57],
@@ -94,7 +106,10 @@ impl SceneRenderer {
             let v = (HEIGHT as f32 * 0.5 - (i / WIDTH) as f32) / view.focal;
             let ray = |j: usize| view.forward[j] + u * view.right[j] + v * view.up[j];
             let forward = ray(1).max(0.001);
-            let (x, y) = if scene == crate::ship::Scene::Belt {
+            let (x, y) = if matches!(
+                scene,
+                crate::ship::Scene::Belt | crate::ship::Scene::Exterior(_)
+            ) {
                 (
                     (ray(0) / forward + 0.54) / 0.37,
                     (ray(2) / forward - 0.46) / 0.37,

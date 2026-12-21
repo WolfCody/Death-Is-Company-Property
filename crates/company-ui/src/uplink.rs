@@ -49,7 +49,18 @@ fn background(out: &mut [Color]) {
         } else {
             0.
         };
-        let light = r * scan * (1. - 0.66 * ink);
+        let grid = if x % 19 == 0 || (y + 2) % 19 == 0 {
+            5.
+        } else {
+            0.
+        };
+        let d = (x as f32 - 379.) * (x as f32 - 379.) + (y as f32 - 120.) * (y as f32 - 120.);
+        let halo = if (6750.0..6950.0).contains(&d) {
+            55.
+        } else {
+            39. * (1. - d / 13500.).max(0.)
+        };
+        let light = (r + grid + halo) * scan * (1. - 0.78 * ink);
         *pixel = [
             light as u8,
             (light * 0.119) as u8,
@@ -95,6 +106,27 @@ impl Terminal {
             p.fill(rect(418 + i * 5, 13 - i * 2, 3, i * 2 + 2), green);
         }
         p.text(451, 6, "06", GOLD);
+        for (x, y, l, r) in [
+            (295, 32, 295, 32),
+            (456, 32, 467, 32),
+            (295, 194, 295, 183),
+            (456, 194, 467, 183),
+        ] {
+            p.fill(rect(x, y, 12, 1), ROSE);
+            p.fill(rect(l, r, 1, 12), ROSE);
+        }
+        for j in 0..19 {
+            p.fill(
+                rect(450, 64 + j * 5, if j % 3 == 0 { 8 } else { 3 }, 1),
+                HAIR,
+            );
+        }
+        p.text(306, 187, "ID / 06", ROSE);
+        for j in 0..29 {
+            if j * 13 % 7 < 5 {
+                p.fill(rect(382 + j * 2, 187, 1 + j % 2, 7), ROSE);
+            }
+        }
         p.text(16, 32, "С ВОЗВРАЩЕНИЕМ, ДЖЕК.", PAPER);
         title(&mut p, 16, 50, "DEATH IS");
         title(&mut p, 16, 68, "COMPANY PROPERTY");
@@ -158,6 +190,19 @@ impl Terminal {
                 );
             } else {
                 p.dim(r, BLACK, if down { 200 } else { 94 });
+            }
+            if !down && !link {
+                p.dim(
+                    rect(r.x + 1, r.y + r.h / 2, r.w - 2, r.h / 2 - 1),
+                    BLACK,
+                    31,
+                );
+                for i in 0..3 {
+                    p.fill(
+                        rect(r.x + r.w - 8 - i * 4, r.y + r.h - 6, 2, 1),
+                        if primary { PANEL } else { GOLD },
+                    );
+                }
             }
             let ink = if link {
                 GOLD

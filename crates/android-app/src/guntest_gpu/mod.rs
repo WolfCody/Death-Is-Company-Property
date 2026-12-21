@@ -37,6 +37,7 @@ pub struct ArenaFrame<'a> {
     pub traces: &'a [Trace],
     pub smoke: &'a [company_game::drill::Smoke],
     pub time: f32,
+    pub leak: f32,
     pub bodycam: bool,
     pub foreground: company_ui::viewmodel::Pose,
     pub optics: BodycamOptics,
@@ -52,9 +53,10 @@ pub struct ArenaGpu {
     programs: [gl::Id; 3],
     ship_program: gl::Id,
     ship_uniforms: [i32; 7],
-    ship_count: [i32; 4],
-    vao: [gl::Id; 7],
-    vbo: [gl::Id; 6],
+    ship_count: [i32; 5],
+    exterior: Option<company_ui::ship::Scene>,
+    vao: [gl::Id; 8],
+    vbo: [gl::Id; 7],
     textures: [gl::Id; 3],
     frame: gl::Id,
     depth: gl::Id,
@@ -63,7 +65,7 @@ pub struct ArenaGpu {
     static_vertices: i32,
     dynamic: Vec<Vertex>,
     smoke: Vec<Vertex>,
-    world_uniforms: [i32; 8],
+    world_uniforms: [i32; 9],
     post_uniforms: [i32; 5],
     max_size: i32,
     thread_local: PhantomData<Rc<()>>,
@@ -329,6 +331,7 @@ impl ArenaGpu {
             c"u_lamp",
             c"u_flash",
             c"u_mine",
+            c"u_alert",
         ]
         .map(|name| uniform(this.programs[0], name));
         this.post_uniforms = [
@@ -342,8 +345,8 @@ impl ArenaGpu {
         // Each gen call writes exactly the sized array or one Id below.
         unsafe {
             gl::glGetIntegerv(gl::MAX_TEX, &mut this.max_size);
-            gl::glGenVertexArrays(7, this.vao.as_mut_ptr());
-            gl::glGenBuffers(6, this.vbo.as_mut_ptr());
+            gl::glGenVertexArrays(8, this.vao.as_mut_ptr());
+            gl::glGenBuffers(7, this.vbo.as_mut_ptr());
             gl::glGenTextures(3, this.textures.as_mut_ptr());
             gl::glGenFramebuffers(1, &mut this.frame);
             gl::glGenRenderbuffers(1, &mut this.depth);
@@ -502,6 +505,7 @@ impl ArenaGpu {
             traces,
             smoke,
             time,
+            leak,
             bodycam,
             optics,
             foreground,
@@ -549,6 +553,10 @@ impl ArenaGpu {
                 gl::glUniform3f(self.world_uniforms[idx], x, y, z);
             }
             gl::glUniform2f(self.world_uniforms[4], scale[0], scale[1]);
+            gl::glUniform1f(
+                self.world_uniforms[8],
+                leak * (0.6 + 0.4 * (time * 3.3).sin()),
+            );
             gl::glUniform1f(self.world_uniforms[5], lighting.flashlight as u8 as f32);
             use wolf_engine::noon::Site;
             gl::glUniform1f(
@@ -627,6 +635,11 @@ impl ArenaGpu {
             .map(|name| uniform(self.ship_program, name));
         }
         let idx = scene.index();
+        // Reuse one VBO across all exterior plans.
+        if matches!(scene, company_ui::ship::Scene::Exterior(_)) && self.exterior != Some(scene) {
+            self.exterior = Some(scene);
+            self.ship_count[idx] = 0;
+        }
         if self.ship_count[idx] == 0 {
             let hull = scene.hull();
             let mut vertices = Vec::with_capacity(hull.faces.len() * 6);
@@ -714,8 +727,8 @@ impl Drop for ArenaGpu {
         // NativeActivity owner drops this value before making EGL non-current.
         // GLES permits deletion of zero names for partially allocated objects.
         unsafe {
-            gl::glDeleteVertexArrays(7, self.vao.as_ptr());
-            gl::glDeleteBuffers(6, self.vbo.as_ptr());
+            gl::glDeleteVertexArrays(8, self.vao.as_ptr());
+            gl::glDeleteBuffers(7, self.vbo.as_ptr());
             gl::glDeleteTextures(3, self.textures.as_ptr());
             gl::glDeleteRenderbuffers(1, &self.depth);
             gl::glDeleteFramebuffers(1, &self.frame);

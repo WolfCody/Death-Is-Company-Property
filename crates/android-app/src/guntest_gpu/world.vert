@@ -12,8 +12,8 @@ out float v_depth;
 void main() {
     vec3 d = a_position - u_eye;
     float z = dot(d,u_forward);
-    // Perspective, near=.05 and far=48, +Y forward at zero yaw.
-    const float n = .05, f = 48.0;
+    // Perspective, near=.05 and far=128, +Y forward at zero yaw.
+    const float n = .05, f = 128.0;
     gl_Position = vec4(dot(d,u_right)*u_scale.x, dot(d,u_up)*u_scale.y,
         ((f+n)/(f-n))*z - 2.0*f*n/(f-n), z);
     v_position = a_position;

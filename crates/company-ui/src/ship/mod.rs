@@ -11,10 +11,17 @@ pub enum Scene {
     Dock,
     Belt,
     Freezer,
+    Exterior(wolf_engine::noon::Site),
 }
 impl Scene {
     pub fn index(self) -> usize {
-        self as usize
+        match self {
+            Self::Deck => 0,
+            Self::Dock => 1,
+            Self::Belt => 2,
+            Self::Freezer => 3,
+            Self::Exterior(_) => 4,
+        }
     }
     pub fn hull(self) -> Hull {
         match self {
@@ -22,6 +29,7 @@ impl Scene {
             Self::Dock => Hull::dock(),
             Self::Belt => Hull::belt(),
             Self::Freezer => Hull::freezer(),
+            Self::Exterior(site) => Hull::exterior(site),
         }
     }
 }
@@ -126,13 +134,21 @@ impl Ship {
             _ => (),
         }
     }
-    fn keys(&self, t: &Terminal) -> [Option<Key>; 5] {
+    fn keys(&self, t: &Terminal) -> [Option<Key>; 7] {
         use Action::*;
         use Port::*;
         if self.walk.is_dock() {
             return self.dock_keys(t);
         }
-        let mut keys = [Some(Key(EXIT, Exit, "< В ДОК")), None, None, None, None];
+        let mut keys = [
+            Some(Key(EXIT, Exit, "< В ДОК")),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
         let book = &t.payroll.book;
         let port = self.walk.nearest();
         if book.pending() {
