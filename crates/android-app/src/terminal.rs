@@ -704,7 +704,9 @@ impl GpuWindow {
             let CameraSample { camera, weapon } = ui.sample(d);
             self.hud.fill([0; 4]);
             AppUi::battle_hud(d, &ui.controls, &mut self.hud);
-            hud::frame_counter(&mut self.hud, ui.render_fps, true);
+            if !ui.controls.presentation_flags().2 {
+                hud::frame_counter(&mut self.hud, ui.render_fps, true);
+            }
             self.fighters.clear();
             self.fighters.extend(d.enemy_frames().map(|a| EnemyPose {
                 pos: [a.pos.x, a.pos.y],
@@ -1221,7 +1223,8 @@ fn fit(
 #[cfg(target_os = "android")]
 fn paint(app: &AndroidApp, window: &NativeWindow, ui: &mut AppUi) {
     ui.frame(window.width() > window.height());
-    if ui.active_scene() && window.width() > window.height() {
+    if ui.active_scene() && window.width() > window.height() && !ui.controls.presentation_flags().2
+    {
         hud::frame_counter(&mut ui.pixels, ui.render_fps, false);
     }
     let size = ui.frame_size();

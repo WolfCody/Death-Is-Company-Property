@@ -934,11 +934,11 @@ pub fn frame_counter(pixels: &mut [Color], fps: u16, gpu: bool) {
         format!("{marker} {fps} FPS")
     };
     hud.dim(
-        super::rect(10, 65, label.len() * 8 + 6, 13),
+        super::rect(7, 63, label.len() * 8 + 6, 11),
         [13, 19, 22, 255],
         116,
     );
-    hud.text(13, 67, &label, if gpu { TEAL } else { AMBER });
+    hud.text(12, 65, &label, if gpu { TEAL } else { AMBER });
 }
 
 pub fn rotate_notice(pixels: &mut [Color]) {
@@ -1229,10 +1229,10 @@ pub fn station_overlay(
         } else {
             "ВЕНТИЛЬ +"
         };
-        p.dim(super::rect(7, 66, 94, 34), super::BLACK, 204);
+        p.dim(super::rect(7, 74, 94, 26), super::BLACK, 204);
         p.text(
             12,
-            70,
+            76,
             &format!(
                 "O2 {:03}C {}",
                 a.left.ceil() as i32,
@@ -1240,12 +1240,12 @@ pub fn station_overlay(
             ),
             ink,
         );
-        p.fill(super::rect(12, 81, 84, 3), MUTED);
+        p.fill(super::rect(12, 85, 84, 3), MUTED);
         p.fill(
-            super::rect(12, 81, (84. * a.left / a.capacity) as usize, 3),
+            super::rect(12, 85, (84. * a.left / a.capacity) as usize, 3),
             ink,
         );
-        p.text(12, 88, label, ink);
+        p.text(12, 90, label, ink);
         if !a.lock && drill.hostile_count() > 0 {
             if let Some(t) = a.beacon {
                 p.dim(super::rect(7, 100, 94, 11), super::BLACK, 204);
@@ -1320,6 +1320,26 @@ pub fn station_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_counter_preserves_air_readout_on_both_renderers() {
+        let d = company_game::drill::shift::Payroll::default()
+            .depart(company_game::story::Flight::Relay, None)
+            .unwrap();
+        let mut base = vec![[0; 4]; WIDTH * HEIGHT];
+        station_overlay(&mut base, &Controls::default(), &d);
+        assert!(base[76 * WIDTH..84 * WIDTH]
+            .chunks(WIDTH)
+            .any(|row| row[12..96].contains(&TEAL)));
+        for gpu in [false, true] {
+            let mut pixels = base.clone();
+            frame_counter(&mut pixels, 120, gpu);
+            for (a, b) in pixels.iter().zip(&base) {
+                if a != b {
+                    assert_eq!(b[3], 0, "FPS would overwrite a station instrument");
+                }
+            }
+        }
+    }
     #[test]
     fn triage_releases_combat_fingers_and_emits_treatment_once() {
         let mut h = Controls::default();
