@@ -37,6 +37,7 @@ pub struct ArenaFrame<'a> {
     pub traces: &'a [Trace],
     pub smoke: &'a [company_game::drill::Smoke],
     pub time: f32,
+    pub leak: f32,
     pub bodycam: bool,
     pub foreground: company_ui::viewmodel::Pose,
     pub optics: BodycamOptics,
@@ -63,7 +64,7 @@ pub struct ArenaGpu {
     static_vertices: i32,
     dynamic: Vec<Vertex>,
     smoke: Vec<Vertex>,
-    world_uniforms: [i32; 8],
+    world_uniforms: [i32; 9],
     post_uniforms: [i32; 5],
     max_size: i32,
     thread_local: PhantomData<Rc<()>>,
@@ -329,6 +330,7 @@ impl ArenaGpu {
             c"u_lamp",
             c"u_flash",
             c"u_mine",
+            c"u_alert",
         ]
         .map(|name| uniform(this.programs[0], name));
         this.post_uniforms = [
@@ -502,6 +504,7 @@ impl ArenaGpu {
             traces,
             smoke,
             time,
+            leak,
             bodycam,
             optics,
             foreground,
@@ -549,6 +552,10 @@ impl ArenaGpu {
                 gl::glUniform3f(self.world_uniforms[idx], x, y, z);
             }
             gl::glUniform2f(self.world_uniforms[4], scale[0], scale[1]);
+            gl::glUniform1f(
+                self.world_uniforms[8],
+                leak * (0.6 + 0.4 * (time * 3.3).sin()),
+            );
             gl::glUniform1f(self.world_uniforms[5], lighting.flashlight as u8 as f32);
             use wolf_engine::noon::Site;
             gl::glUniform1f(

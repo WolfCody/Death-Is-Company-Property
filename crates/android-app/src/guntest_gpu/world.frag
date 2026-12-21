@@ -1,7 +1,7 @@
 #version 300 es
 precision highp float;
 uniform vec3 u_eye, u_forward;
-uniform float u_lamp, u_flash, u_mine;
+uniform float u_lamp, u_flash, u_mine, u_alert;
 in vec3 v_position;
 flat in vec3 v_normal;
 flat in vec4 v_color;
@@ -65,6 +65,17 @@ void main() {
         vec2 joint = abs(fract(plane*vec2(.8,1.25)+.5)-.5);
         float seam = mix(.53,1.,smoothstep(.002,.012,min(joint.x,joint.y)));
         albedo *= (.43+stain+.43*grit)*seam;
+        // Recessed gasket, steel lip, worn rivet and grime below kick plates.
+        float groove = min(joint.x,joint.y);
+        float lip=smoothstep(.008,.015,groove)*(1.-smoothstep(.015,.024,groove));
+        float bolt=1.-smoothstep(.010,.020,length(joint-.047));
+        albedo += vec3(.105,.125,.15)*(lip*grit+bolt*.62);
+        if (abs(n.z)<.55) {
+            float base=smoothstep(.02,.72,p.z);
+            albedo *= .54+.46*base;
+            float trim=1.-smoothstep(.013,.019,abs(p.z-.23));
+            albedo+=vec3(.23,.14,.055)*trim*step(.24,fract(plane.x*2.7+p.z*3.));
+        }
         if (n.z > .85) {
             vec3 r = reflect(normalize(p-u_eye),n);
             vec2 at = p.xy + r.xy*(3.2/max(.18,r.z));
@@ -76,12 +87,18 @@ void main() {
                 reflection = ore*gloss.x*1.7+vec3(.8,.57,.33)*gloss.y;
                 albedo += ore*max(0.,stain-.32)*.18;
             }
-            albedo += (.055+grit*.28)*reflection;
+            float wet=smoothstep(.24,.39,stain);
+            albedo *= 1.-.13*wet;
+            albedo += (.05+grit*.24+wet*.19)*reflection;
+            albedo += vec3(.29,.043,.012)*u_alert*gloss.y;
         }
     } else {
         float hard_light = .38 + .7*max(dot(n,normalize(vec3(-.34,.46,.82))),0.);
         light += .46*hard_light + .31*pow(max(0.,1.-abs(dot(n,normalize(p-u_eye)))),3.);
     }
+    // Alarm pulses in the lamp pools, leaving the sight and HUD unaffected.
+    light+=vec3(1.7,.18,.04)*u_alert*(.065+alarm);
+    haze+=vec3(.074,.012,.006)*u_alert;
     vec3 lit = albedo*light;
     if (u_flash > 0. || u_lamp > 0.) {
         vec3 delta = u_eye + u_forward*.57 - p;

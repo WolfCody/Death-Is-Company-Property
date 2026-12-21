@@ -126,13 +126,21 @@ impl Ship {
             _ => (),
         }
     }
-    fn keys(&self, t: &Terminal) -> [Option<Key>; 5] {
+    fn keys(&self, t: &Terminal) -> [Option<Key>; 7] {
         use Action::*;
         use Port::*;
         if self.walk.is_dock() {
             return self.dock_keys(t);
         }
-        let mut keys = [Some(Key(EXIT, Exit, "< В ДОК")), None, None, None, None];
+        let mut keys = [
+            Some(Key(EXIT, Exit, "< В ДОК")),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
         let book = &t.payroll.book;
         let port = self.walk.nearest();
         if book.pending() {

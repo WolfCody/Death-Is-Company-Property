@@ -744,6 +744,7 @@ impl GpuWindow {
                 traces: &ui.traces,
                 smoke: &self.smoke,
                 time: d.elapsed(),
+                leak: d.air().map_or(0., |a| a.warning()),
                 bodycam: ui.terminal.settings().bodycam,
                 foreground: weapon,
                 optics: d.bodycam_optics(),
@@ -1514,7 +1515,8 @@ mod tests {
             );
             ui.frame(true);
             ui.back();
-            assert_eq!(ui.terminal.payroll.cash, 288);
+            assert_eq!(ui.terminal.payroll.cash, 240);
+            assert_eq!(ui.terminal.payroll.freight.count(6), 1);
         }
     }
 
@@ -1775,7 +1777,8 @@ mod tests {
         walk(&mut ui, 0., 42., 54);
         tap(&mut ui, 387., 52.);
         assert_eq!(ui.terminal.screen(), Screen::Dock);
-        assert_eq!(ui.terminal.payroll.last.unwrap().gross(), 80);
+        assert_eq!(ui.terminal.payroll.last.unwrap().gross(), 0);
+        assert_eq!(ui.terminal.payroll.freight.count(0), 1);
         for _ in 0..2 {
             tap(&mut ui, 400., 104.);
             assert_eq!(
@@ -1786,7 +1789,31 @@ mod tests {
             assert_eq!(ui.terminal.screen(), Screen::Dock);
         }
         assert_eq!(ui.terminal.payroll.book.done(), 0);
-        assert_eq!(ui.terminal.payroll.cash, 240 + 80);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 50., 64.);
+        assert_eq!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Cargo(0))
+        );
+        tap(&mut ui, 71., 61.);
+        tap(&mut ui, 83., 84.);
+        assert!(matches!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Ship(_))
+        ));
+        tap(&mut ui, 43., 210.);
+        assert_eq!(ui.terminal.payroll.cash, 240);
+        tap(&mut ui, 44., 214.);
+        tap(&mut ui, 240., 100.);
+        tap(&mut ui, 200., 210.);
+        assert!(matches!(
+            ui.terminal.screen(),
+            Screen::Bridge(company_ui::Deck::Sent(_))
+        ));
+        assert_eq!(ui.terminal.payroll.cash, 420);
+        tap(&mut ui, 200., 210.);
+        assert_eq!(ui.terminal.payroll.freight.total(), 0);
+        assert_eq!(ui.terminal.payroll.cash, 420);
         assert!(!ui.terminal.paused);
     }
 

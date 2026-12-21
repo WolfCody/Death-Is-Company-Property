@@ -31,6 +31,9 @@ vec3 orbit(vec3 ray) {
     float star=hash(floor(cells));
     vec3 sky=vec3(.012,.023,.05)+vec3(.07,.087,.12)*exp(-abs(uv.y-uv.x*.23+.08)*7.);
     sky+=step(.974,star)*(.4+.6*star)*(1.-smoothstep(.0,.34,length(fract(cells)-.5)));
+    float band=field.y-.23-.135*sin(field.x*3.)-.035*sin(field.x*8.);
+    float plume=1./(1.+band*band*180.);
+    sky+=plume*vec3(.045,.136,.174)*(.73+.27*sin(field.x*29.+field.y*7.));
     if(u_dock!=0){
         float dust=exp(-abs(field.y-.21*sin(field.x*3.)-.35)*7.);
         sky+=dust*(.52+.45*hash(floor(field*131.)))*vec3(.105,.086,.19);
@@ -64,7 +67,11 @@ vec3 screen(vec2 q, vec3 color) {
     float trace=.48+.20*sin(uv.x*9.)+.09*sin(uv.x*18.)+.045*sin(uv.x*33.);
     float glow=exp(-abs(fract(uv.y)-trace)*32.);
     float dash=step(.63,hash(floor(uv*vec2(13.,10.))))*step(.8,fract(uv.y*10.));
-    return color*(.11+.12*grid+.033*lines+.82*glow+.41*dash);
+    float raster=.91+.09*sin(q.y*463.);
+    float marker=1.-smoothstep(.015,.038,abs(fract(uv.x)-.67));
+    float pip=marker*(1.-smoothstep(.025,.056,abs(fract(uv.y)-trace)));
+    return raster*(color*(.081+.135*grid+.033*lines+1.06*glow+.42*dash+.21*marker)
+                  +vec3(.75,.92,1.)*(pip+.17*glow*glow));
 }
 
 void main() {
@@ -177,6 +184,14 @@ void main() {
                 c*=.61+.39*smoothstep(0.,1.1,abs(p.z));
             }
         }
+    }
+    if (mat==0 || mat==5) {
+        float rim=1.-abs(dot(ray,n));
+        vec2 line=abs(fract(q*vec2(1.,1.75))-.5);
+        float trim=smoothstep(.481,.495,max(line.x,line.y));
+        float rivet=1.-smoothstep(.01,.023,length(line-.452));
+        c+=vec3(.082,.113,.145)*(.46*trim+rim*rim+.78*rivet);
+        c*=.78+.22*smoothstep(.012,.29,abs(p.z)+.31*abs(n.z));
     }
     vec2 xy=gl_FragCoord.xy/vec2(1280.,576.)-.5;
     c*=1.-.74*dot(xy,xy);

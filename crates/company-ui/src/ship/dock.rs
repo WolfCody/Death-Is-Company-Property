@@ -213,13 +213,64 @@ impl Hull {
             accent,
             1,
         );
+        // Front service fascia, illuminated tray and angled scanner glass.
+        self.panel([x, y - d * 0.51, 0.9], [w * 0.56, 0.074], CARBON, 0);
+        for i in -4..=4 {
+            self.panel(
+                [x + 0.09 * i as f32, y - d * 0.512, 0.9],
+                [0.061, 0.025],
+                if i > 2 { IRON } else { accent },
+                1,
+            );
+        }
         if port == Port::Weigh {
+            let s = x + 0.61;
+            self.block([s, front + 0.22, 1.185], [0.46, 0.26, 0.23], DARK, 0);
+            self.panel([s, front + 0.086, 1.183], [0.39, 0.054], CARBON, 0);
+            self.panel([s, front + 0.082, 1.217], [0.34, 0.01], GOLD, 1);
+            self.face(
+                [
+                    [s - 0.18, front + 0.084, 1.181],
+                    [s + 0.18, front + 0.084, 1.181],
+                    [s + 0.18, front + 0.024, 1.1],
+                    [s - 0.18, front + 0.024, 1.1],
+                ],
+                WHITE,
+                0,
+            );
+            self.face(
+                [
+                    [s - 0.21, front + 0.089, 1.30],
+                    [s + 0.21, front + 0.089, 1.30],
+                    [s + 0.21, front + 0.25, 1.56],
+                    [s - 0.21, front + 0.25, 1.56],
+                ],
+                LIME,
+                3,
+            );
+            self.stencil([s, front + 0.246, 1.625], "КАРГО", 0.011, GOLD, false);
             self.clerk(x + 0.08, y + 0.016);
             self.cylinder([x - 0.56, y - 0.147, 1.094], 2, 0.266, 0.05, CARBON, 0);
             self.cylinder([x - 0.56, y - 0.147, 1.129], 2, 0.221, 0.024, LIME, 3);
         } else {
             self.plinth([x, y + 0.06, 1.07], [w * 0.77, 0.36, 0.88], CARBON, 0);
             self.panel([x, y - 0.126, 1.552], [w * 0.54, 0.49], accent, 3);
+            for dir in [-1., 1.] {
+                self.panel(
+                    [x + dir * w * 0.302, y - 0.127, 1.55],
+                    [0.067, 0.506],
+                    IRON,
+                    0,
+                );
+                for i in 0..7 {
+                    self.panel(
+                        [x + dir * w * 0.302, y - 0.129, 1.35 + 0.067 * i as f32],
+                        [0.044, 0.035],
+                        if i < 5 { accent } else { DARK },
+                        1,
+                    );
+                }
+            }
             self.stencil([x, y - 0.128, 1.872], "06 / NET", 0.011, WHITE, false);
             for i in 0..9 {
                 let dx = (i as f32 - 4.) * 0.09;

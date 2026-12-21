@@ -1079,10 +1079,19 @@ pub fn station_overlay(
         ("BILL", "GEAR +450 / BODY 0".to_owned(), RED)
     } else {
         match drill.action() {
+            Some(Action::Valve) => {
+                if let Some(t) = drill.air().and_then(|a| a.closing) {
+                    p.fill(super::rect(154, 170, 172, 3), panel);
+                    p.fill(super::rect(154, 170, (86. * t) as usize, 3), TEAL);
+                    ("STOP", "НЕ ДВИГАЙСЯ / 2 С".to_owned(), TEAL)
+                } else {
+                    ("SEAL", "ПЕРЕКРЫТЬ / О2 +35 С".to_owned(), TEAL)
+                }
+            }
             Some(Action::Dock) if drill.objective().is_some() => {
                 ("DOCK", "УЙТИ БЕЗ ЗАКАЗА".to_owned(), AMBER)
             }
-            Some(Action::Dock) => ("DOCK", format!("НА БОРТ / {} КР", drill.cargo()), TEAL),
+            Some(Action::Dock) => ("DOCK", format!("ОЦЕНКА / {} КР", drill.cargo()), TEAL),
             Some(Action::Work(4, false))
                 if matches!(
                     site,
@@ -1114,13 +1123,15 @@ pub fn station_overlay(
             Some(Action::Take(0)) if site == wolf_engine::noon::Site::Vault => {
                 ("TAKE", "COIL / БЕЗ +240 КР".to_owned(), AMBER)
             }
-            Some(Action::Take(0)) => ("TAKE", "COIL +80 / МАРШРУТ ВЫКЛ".to_owned(), AMBER),
+            Some(Action::Take(0)) => ("TAKE", "COIL / МАЯК И ПУТЬ ВЫКЛ".to_owned(), AMBER),
             Some(Action::Take(i)) => (
                 "TAKE",
-                format!("{} +{} CR", ITEMS[i].name, ITEMS[i].price),
+                format!("КАРГО / {} {} КР", ITEMS[i].name, ITEMS[i].price),
                 AMBER,
             ),
-            None if drill.fulfilled() => ("----", format!("К ШЛЮЗУ / {} КР", drill.cargo()), TEAL),
+            None if drill.fulfilled() => {
+                ("----", format!("ОЦЕНКА {} / В ШЛЮЗ", drill.cargo()), TEAL)
+            }
             None if drill.objective().is_some() => {
                 ("----", format!("ЛОМ {} / К РАМКЕ", drill.cargo()), WHITE)
             }
@@ -1193,6 +1204,65 @@ pub fn station_overlay(
     if drill.guide_powered() {
         for (x, y) in site.guide(pos, drill.objective().map(|(i, _)| i)) {
             p.fill(super::rect(107 + 2 * x, 57 + 2 * y, 1, 1), TEAL);
+        }
+    }
+    if let Some(a) = drill.air() {
+        let ink = if a.lock {
+            TEAL
+        } else if a.left <= 25. {
+            RED
+        } else if a.leaking {
+            AMBER
+        } else {
+            TEAL
+        };
+        let label = if a.lock {
+            "ШЛЮЗ"
+        } else if a.left <= 0. {
+            "ГИПОКСИЯ"
+        } else if a.left <= 25. {
+            "В ШЛЮЗ!"
+        } else if a.leaking {
+            "УТЕЧКА / +"
+        } else if a.sealed {
+            "ГЕРМЕТИЧНО"
+        } else {
+            "ВЕНТИЛЬ +"
+        };
+        p.dim(super::rect(7, 66, 94, 34), super::BLACK, 204);
+        p.text(
+            12,
+            70,
+            &format!(
+                "O2 {:03}C {}",
+                a.left.ceil() as i32,
+                if a.reserve { "+45" } else { "" }
+            ),
+            ink,
+        );
+        p.fill(super::rect(12, 81, 84, 3), MUTED);
+        p.fill(
+            super::rect(12, 81, (84. * a.left / a.capacity) as usize, 3),
+            ink,
+        );
+        p.text(12, 88, label, ink);
+        if !a.lock && drill.hostile_count() > 0 {
+            if let Some(t) = a.beacon {
+                p.dim(super::rect(7, 100, 94, 11), super::BLACK, 204);
+                p.text(
+                    12,
+                    101,
+                    &format!("МАЯК / {:02}С", t.ceil() as u8),
+                    if t <= 5. { RED } else { AMBER },
+                );
+            }
+        }
+        if !a.sealed {
+            let v = dot(site.vent());
+            p.fill(super::rect(v.x - 2, v.y, 7, 3), super::BLACK);
+            p.fill(super::rect(v.x, v.y - 2, 3, 7), super::BLACK);
+            p.fill(super::rect(v.x - 2, v.y + 1, 7, 1), TEAL);
+            p.fill(super::rect(v.x + 1, v.y - 2, 1, 7), TEAL);
         }
     }
     p.fill(dot(SPAWN), TEAL);

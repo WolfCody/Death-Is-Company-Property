@@ -535,8 +535,14 @@ mod tests {
         let ticket = p.moor(&s).unwrap();
         assert_eq!(
             (ticket.gross(), ticket.paid, p.cash, p.debt),
-            (144, 50, 334, 0)
+            (144, 0, 240, 50)
         );
+        assert_eq!(p.freight.count(6), 3);
+        let quote = p
+            .waybill(crate::drill::shift::freight::Order::Clear)
+            .unwrap();
+        assert!(p.dispatch(quote));
+        assert_eq!((quote.debt, p.cash, p.debt), (50, 334, 0));
         let mut p = Payroll::decode(&p.encode()).unwrap();
         assert!(p.moor(&s).is_none());
         assert_eq!(p.belt.left, [2, 6, 3, 3]);
@@ -552,7 +558,7 @@ mod tests {
             .take(4)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON10", "NOON5", 1);
+            .replacen("NOON11", "NOON5", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         assert!(Payroll::decode(&p.encode().replace("5 6 3 3", "9 6 3 3")).is_none());
     }

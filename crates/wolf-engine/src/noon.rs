@@ -478,6 +478,28 @@ impl Site {
             ),
         }
     }
+    /// Mount a regulator against a bulkhead with a clear approach from the lock.
+    pub fn vent(self) -> Vec2 {
+        static VALVES: [OnceLock<Vec2>; Site::ALL.len()] =
+            [const { OnceLock::new() }; Site::ALL.len()];
+        *VALVES[self.index()].get_or_init(|| {
+            let g = self.grid();
+            let wanted = if self.index().is_multiple_of(2) {
+                8.5
+            } else {
+                18.5
+            };
+            (WIDTH * 5..WIDTH * 21)
+                .filter(|&i| !g[i] && !g[i - WIDTH] && g[i + WIDTH])
+                .map(|i| Vec2::new((i % WIDTH) as f32 + 0.5, (i / WIDTH) as f32 + 0.5))
+                .filter(|p| {
+                    self.loot().iter().all(|q| q.distance(*p) > 2.4)
+                        && self.guide(*p, None).next().is_some()
+                })
+                .min_by_key(|p| (p.distance(Vec2::new(wanted, 11.5)) * 100.) as i32)
+                .expect("pressure valve on every deck")
+        })
+    }
     pub fn grid(self) -> &'static [bool] {
         static GRIDS: [OnceLock<Vec<bool>>; Site::ALL.len()] =
             [const { OnceLock::new() }; Site::ALL.len()];
@@ -1226,7 +1248,101 @@ fn make_faces(site: Site) -> Vec<Face> {
             }
         }
     }
+    regulator(&mut f, site.vent());
     f
+}
+fn regulator(f: &mut Vec<Face>, p: Vec2) {
+    let (x, y) = (p.x, p.y + 0.5);
+    let steel = [0.26, 0.32, 0.36, 0.635];
+    let dark = [0.05, 0.09, 0.12, 0.635];
+    let cyan = [0.06, 1., 0.83, 0.641];
+    for d in [-0.31, 0.31] {
+        box_faces(
+            f,
+            [x + d - 0.05, y - 0.10, 0.],
+            [x + d + 0.05, y, 3.35],
+            steel,
+        );
+        for z in [0.3, 0.68, 2.25, 2.65, 3.1] {
+            box_faces(
+                f,
+                [x + d - 0.066, y - 0.12, z],
+                [x + d + 0.066, y, z + 0.065],
+                dark,
+            );
+        }
+    }
+    box_faces(f, [x - 0.43, y - 0.14, 0.84], [x + 0.43, y, 2.08], steel);
+    box_faces(
+        f,
+        [x - 0.39, y - 0.15, 0.88],
+        [x + 0.39, y - 0.14, 2.04],
+        dark,
+    );
+    let mut quad = |l: f32, b: f32, r: f32, t: f32, c: C| {
+        f.push(Face {
+            corners: [
+                [x + l, y - 0.16, b],
+                [x + r, y - 0.16, b],
+                [x + r, y - 0.16, t],
+                [x + l, y - 0.16, t],
+            ],
+            color: c,
+        })
+    };
+    for i in 0..10 {
+        let a = i as f32 * 0.07 - 0.34;
+        quad(a, 1.81, a + 0.05, 1.95, if i < 7 { cyan } else { steel });
+    }
+    // Striped kick plate, four spoke handwheel and a recessed hub.
+    let brass = [0.94, 0.48, 0.08, 0.641];
+    for i in 0..7 {
+        let a = i as f32 * 0.1 - 0.325;
+        quad(a, 0.915, a + 0.056, 0.966, brass);
+    }
+    for d in [-0.345, 0.345] {
+        for z in [1.04, 1.71] {
+            quad(d - 0.016, z, d + 0.016, z + 0.028, LIGHT);
+        }
+    }
+    for (dx, dz) in [(0.3, 0.022), (0.022, 0.3)] {
+        box_faces(
+            f,
+            [x - dx, y - 0.19, 1.38 - dz],
+            [x + dx, y - 0.17, 1.38 + dz],
+            [0.69, 0.76, 0.75, 0.635],
+        );
+    }
+    box_faces(
+        f,
+        [x - 0.07, y - 0.22, 1.31],
+        [x + 0.07, y - 0.17, 1.45],
+        steel,
+    );
+    box_faces(
+        f,
+        [x - 0.036, y - 0.228, 1.344],
+        [x + 0.036, y - 0.22, 1.416],
+        brass,
+    );
+    let at = |i: usize, r: f32| {
+        let a = i as f32 * std::f32::consts::TAU / 20.;
+        [x + r * a.cos(), y - 0.205, 1.38 + r * a.sin()]
+    };
+    for i in 0..20 {
+        f.push(Face {
+            corners: [at(i, 0.26), at(i, 0.31), at(i + 1, 0.31), at(i + 1, 0.26)],
+            color: if i % 5 == 0 {
+                LIGHT
+            } else {
+                [0.11, 0.63, 0.57, 0.641]
+            },
+        });
+        f.push(Face {
+            corners: [at(i, 0.231), at(i, 0.26), at(i + 1, 0.26), at(i + 1, 0.231)],
+            color: steel,
+        });
+    }
 }
 
 /// Models sit on the deck; the same manifest hides them on CPU and GLES.
