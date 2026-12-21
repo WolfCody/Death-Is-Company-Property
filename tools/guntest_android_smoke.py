@@ -203,6 +203,23 @@ for name, weapon in [("NOON", "PM"), ("FERRY", "PM"), ("TANKER", "PM"), ("RELAY"
         _, cursor = wait_log(LOG + " at hatch false", cursor)
         tap(430, 25, shift)
         screen("eva-rupture")
+    if name == "FERRY":
+        tap(238, 190, shift)  # Toggle from pressure collars to service racks.
+        tap(430, 60, shift)
+        tap(430, 100, shift)
+        _, cursor = wait_log(LOG + " at rack true", cursor)
+        screen("rack-ice")
+        # Hold CUT through real touch events. Software GLES can take many
+        # wall-clock frames to simulate the 1.6 s of cutting.
+        pos = physical(430, 186, shift)
+        for _ in range(4):
+            adb("shell", "input", "swipe", *pos, *pos, "3800")
+            logs = adb("logcat", "-d", "-s", "CompanyProperty:V").decode(errors="replace")
+            if LOG + " stripped 2" in logs:
+                break
+        _, cursor = wait_log(LOG + " stripped 2", cursor)
+        screen("rack-empty")
+        tap(238, 190, shift)
     for _ in range(cycles[name]):
         tap(430, 60, shift)
     tap(430, 100, shift)

@@ -127,6 +127,8 @@ impl Appraisal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payroll {
     pub freight: Freight,
+    // Two spent cassette bits per flight, reset when that wreck is replaced.
+    stripped: u16,
     pub cash: i64,
     armory: Armory,
     pub debt: i64,
@@ -144,6 +146,7 @@ pub struct Payroll {
 pub(super) struct Manifest {
     eva: Option<Eva>,
     entry: Option<usize>,
+    rig: eva::Rig,
     pub(super) air: Air,
     run: u64,
     assignment: Option<(Flight, Order)>,
@@ -175,6 +178,7 @@ impl Default for Payroll {
         Self {
             cash: ADVANCE,
             freight: Freight::default(),
+            stripped: 0,
             armory: Armory::default(),
             debt: 0,
             sold: [0; 3],
@@ -204,14 +208,19 @@ impl Payroll {
         self.meal = true;
         true
     }
+    pub fn stripped_mounts(&self, flight: Flight) -> u8 {
+        ((self.stripped >> (2 * flight as u16)) & 3) as u8
+    }
     /// Live contracts start outside. Keep the deck-only constructor for simulations.
     pub fn deploy(&self, flight: Flight, gun: Option<Supply>) -> Option<Drill> {
         let mut d = self.depart(flight, gun)?;
         let m = d.shift.as_mut()?;
-        m.eva = Some(Eva::launch(
+        let mut e = Eva::launch(
             m.site,
             u64::from(self.book.serial(flight).saturating_sub(1)),
-        ));
+        );
+        e.rig.stripped = self.stripped_mounts(flight);
+        m.eva = Some(e);
         m.air.lock = false;
         Some(d)
     }
@@ -356,7 +365,7 @@ impl Payroll {
     /// Only closed shifts are checkpointed. The live session is kept in RAM.
     pub fn encode(&self) -> String {
         format!(
-            "NOON11\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n{} {} {} {}\n{}\n",
+            "NOON12\n{} {} {} {} {} {} {} {} {}\n{}\n{}\n{}\n{}\n{} {}\n{} {}\n{}\n{} {} {} {}\n{}\n{}\n",
             self.cash,
             self.debt,
             self.sold[0],
@@ -378,12 +387,13 @@ impl Payroll {
             self.book.free_save(Flight::Mine).0,
             self.book.free_save(Flight::Mine).1,
             self.book.free_save(Flight::Pit).0,
-            self.book.free_save(Flight::Pit).1,self.freight.encode(),
+            self.book.free_save(Flight::Pit).1,self.freight.encode(),self.stripped,
         )
     }
     pub fn decode(raw: &str) -> Option<Self> {
         let mut f = raw.split_whitespace();
         let version = match f.next()?.as_bytes() {
+            b"NOON12" => 12,
             b"NOON11" => 11,
             b"NOON10" => 10,
             [b'N', b'O', b'O', b'N', v @ b'1'..=b'9'] => *v - b'0',
@@ -394,7 +404,7 @@ impl Payroll {
         let sold0 = f.next()?.parse().ok()?;
         let (sold, closed, site) = match version {
             1 => ([sold0, 0, 0], f.next()?.parse().ok()?, Site::Noon),
-            2..=11 => (
+            2..=12 => (
                 [sold0, f.next()?.parse().ok()?, f.next()?.parse().ok()?],
                 f.next()?.parse().ok()?,
                 *Site::ALL.get(f.next()?.parse::<usize>().ok()?)?,
@@ -467,7 +477,13 @@ impl Payroll {
         } else {
             Freight::default()
         };
+        let stripped = if version >= 12 {
+            f.next()?.parse::<u16>().ok()?
+        } else {
+            0
+        };
         (cash >= 0
+            && stripped < (1 << 14)
             && !(belt.ticket.is_some() && (last.is_some() || book.pending() || closed == 0))
             && !(book.pending() && last.is_some_and(|a| a.lost || a.premium != 0))
             && site.index() < 3
@@ -478,6 +494,7 @@ impl Payroll {
             && closed < u64::MAX
             && f.next().is_none())
         .then_some(Self {
+            stripped,
             freight,
             armory,
             last,
@@ -509,6 +526,7 @@ impl Payroll {
                 assignment: None,
                 eva: None,
                 entry: None,
+                rig: eva::Rig::default(),
                 air: Air::default(),
                 signal_until: 0.,
                 canteen_call: false,
@@ -585,6 +603,19 @@ impl Payroll {
             }
             incoming[5] = m.recovered.count_ones() as u8;
         }
+        // Exterior lots never form part of the immediate contract payout.
+        // Flight progression replaces a wreck only on success.
+        if let Some((flight, _)) = m.assignment {
+            let shift = 2 * flight as u16;
+            if fulfilled {
+                self.stripped &= !(3 << shift);
+            } else {
+                self.stripped |= u16::from(d.rig().taken) << shift;
+            }
+            if !lost {
+                incoming[6..].copy_from_slice(&d.rig().cargo(m.site));
+            }
+        }
         self.freight.receive(incoming);
         let gross = if lost {
             self.debt = self.debt.saturating_add(450);
@@ -597,7 +628,7 @@ impl Payroll {
                 self.site = m.site.next();
             }
             d.cargo()
-                - incoming
+                - incoming[..6]
                     .iter()
                     .enumerate()
                     .map(|(i, &n)| i64::from(n) * self.bid(i, 0).unwrap())
@@ -740,6 +771,29 @@ impl Drill {
     pub fn eva(&self) -> Option<&Eva> {
         self.shift.as_ref()?.eva.as_ref()
     }
+    pub fn rig(&self) -> eva::Rig {
+        self.shift.as_ref().map_or_else(eva::Rig::default, |m| {
+            m.eva.as_ref().map_or(m.rig, |e| e.rig)
+        })
+    }
+    /// Feed this flight's freshly recovered ice into the suit electrolyser.
+    pub fn melt_ice(&mut self) -> bool {
+        if self.health() == 0 {
+            return false;
+        }
+        let Some(m) = self.shift.as_mut().filter(|m| !m.returned) else {
+            return false;
+        };
+        let Some(e) = m.eva.as_mut() else {
+            return false;
+        };
+        if !e.rig.has_ice() || e.cycle > 0. || m.air.capacity - m.air.left < 1. {
+            return false;
+        }
+        e.rig.melted = true;
+        m.air.left = (m.air.left + eva::ICE_AIR).min(m.air.capacity);
+        true
+    }
     pub fn eva_command(&mut self, c: eva::Command) {
         if let Some(e) = self.shift.as_mut().and_then(|m| m.eva.as_mut()) {
             e.command(c);
@@ -758,14 +812,18 @@ impl Drill {
         };
         let Some(e) = &mut m.eva else { return };
         let trans = e.step(input, dt);
-        let burden = (m.bag.count_ones() + m.recovered.count_ones()) as f32;
-        self.audio.alarm |= m.air.consume(dt * (1. + e.thrust * 0.45 + burden * 0.065));
+        let burden =
+            (m.bag.count_ones() + m.recovered.count_ones()) as f32 + f32::from(e.rig.units(m.site));
+        self.audio.alarm |= m.air.consume(
+            dt * (1. + e.thrust * 0.45 + burden * 0.065 + if e.rig.active { 0.55 } else { 0. }),
+        );
         self.squad.patient.step(dt, false);
         if m.air.left <= 0. {
             self.squad.patient.hypoxia(dt);
         }
         match trans {
             Some(Transition::Enter(i)) => {
+                m.rig = e.rig;
                 m.entry = Some(i);
                 m.eva = None;
                 m.air.lock = true;
@@ -1017,7 +1075,12 @@ impl Drill {
                 Action::Dock if m.entry.is_some() => {
                     self.squad.patient.cancel();
                     m.air.lock = false;
-                    m.eva = Some(Eva::outbound_from(m.site, m.entry.unwrap()));
+                    let mut e = Eva::outbound_from(m.site, m.entry.unwrap());
+                    e.rig = m.rig;
+                    e.rig.active = false;
+                    e.rig.heat = 0.;
+                    e.rig.tripped = false;
+                    m.eva = Some(e);
                 }
                 Action::Dock => m.returned = true,
                 Action::Valve => {
@@ -1390,7 +1453,7 @@ mod voyage_tests {
             .take(7)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON11", "NOON8", 1);
+            .replacen("NOON12", "NOON8", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let base = old.replacen("NOON8", "NOON9", 1);
         for tail in [
@@ -1522,7 +1585,7 @@ mod voyage_tests {
             .take(6)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON11", "NOON7", 1);
+            .replacen("NOON12", "NOON7", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         let mut d = p.depart(Flight::Relay, None).unwrap();
         assert_eq!(d.objective(), Some((1, true)));
@@ -1790,7 +1853,7 @@ mod voyage_tests {
             .take(9)
             .collect::<Vec<_>>()
             .join("\n")
-            .replacen("NOON11", "NOON9", 1);
+            .replacen("NOON12", "NOON9", 1);
         assert_eq!(Payroll::decode(&legacy), Some(p.clone()));
         for (flight, expected) in [(Flight::Mine, 590), (Flight::Pit, 870)] {
             let mut d = p.depart(flight, None).unwrap();

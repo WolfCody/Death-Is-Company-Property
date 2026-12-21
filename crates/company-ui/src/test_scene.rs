@@ -72,6 +72,7 @@ impl SceneRenderer {
             let [a, b, c, _] = face.corners;
             let mut color = face.color;
             match face.material {
+                50..=53 if links & (64 << (face.material & 1)) != 0 => continue,
                 40..=42 => {
                     color = match (links >> ((face.material - 40) * 2)) & 3 {
                         0 => [241, 178, 62],

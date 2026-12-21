@@ -448,11 +448,20 @@ impl AppUi {
         }
         if let Some(d) = self.drill.as_mut().filter(|d| d.eva().is_some()) {
             #[cfg(all(target_os = "android", feature = "device-smoke"))]
-            let approaching = d.eva().unwrap().assist;
+            let (approaching, mounts) = (d.eva().unwrap().assist, d.rig().empty_mask());
             self.visor.tick(d, TICK.as_secs_f32(), remaining);
             #[cfg(all(target_os = "android", feature = "device-smoke"))]
             if approaching && d.eva().is_some_and(|e| !e.assist) {
-                log::warn!("COMPANY_SMOKE at hatch {}", d.eva().unwrap().ready());
+                let e = d.eva().unwrap();
+                if e.rack().is_some() {
+                    log::warn!("COMPANY_SMOKE at rack {}", e.can_cut());
+                } else {
+                    log::warn!("COMPANY_SMOKE at hatch {}", e.ready());
+                }
+            }
+            #[cfg(all(target_os = "android", feature = "device-smoke"))]
+            if mounts != d.rig().empty_mask() {
+                log::warn!("COMPANY_SMOKE stripped {}", d.rig().empty_mask());
             }
             let audio = d.take_audio();
             if d.health() == 0 || d.returned() {
@@ -1464,6 +1473,70 @@ mod tests {
             tap(ui, 430., 60.);
         }
         panic!("no usable pressure lock");
+    }
+
+    #[test]
+    fn visor_salvage_heat_pause_and_dock() {
+        let mut ui = AppUi::new();
+        dispatch(&mut ui);
+        for (x, y) in [
+            (170., 155.),
+            (110., 75.),
+            (285., 208.),
+            (236., 190.),
+            (430., 100.),
+        ] {
+            tap(&mut ui, x, y);
+        }
+        for _ in 0..1150 {
+            ui.step();
+        }
+        assert!(ui.exterior().unwrap().can_cut());
+        edge(&mut ui, 4, [430., 186.], true);
+        for _ in 0..128 {
+            ui.step();
+        }
+        let fraction = ui.exterior().unwrap().rig.progress(0);
+        assert!(fraction > 0. && fraction < 1.);
+        ui.frame(true);
+        tap(&mut ui, 38., 20.);
+        tap(&mut ui, 105., 150.);
+        for _ in 0..122 {
+            ui.step();
+        }
+        assert_eq!(ui.exterior().unwrap().rig.progress(0), fraction);
+        edge(&mut ui, 4, [430., 186.], true);
+        for _ in 0..620 {
+            ui.step();
+        }
+        edge(&mut ui, 4, [430., 186.], false);
+        assert!(ui.exterior().unwrap().rig.secured(0));
+        tap(&mut ui, 430., 60.);
+        tap(&mut ui, 430., 100.);
+        for _ in 0..1600 {
+            ui.step();
+        }
+        assert!(ui.exterior().unwrap().can_cut());
+        edge(&mut ui, 4, [430., 186.], true);
+        for _ in 0..235 {
+            ui.step();
+        }
+        edge(&mut ui, 4, [430., 186.], false);
+        assert!(ui.exterior().unwrap().rig.has_ice());
+        tap(&mut ui, 335., 190.);
+        assert!(!ui.exterior().unwrap().rig.has_ice());
+        tap(&mut ui, 430., 140.);
+        for _ in 0..1450 {
+            ui.step();
+        }
+        tap(&mut ui, 430., 186.);
+        for _ in 0..160 {
+            ui.step();
+        }
+        assert_eq!(ui.terminal.screen(), Screen::Dock);
+        assert_eq!(ui.terminal.payroll.freight.count(9), 1);
+        assert_eq!(ui.terminal.payroll.freight.count(7), 0);
+        assert_eq!(ui.terminal.payroll.cash, 240);
     }
 
     #[test]

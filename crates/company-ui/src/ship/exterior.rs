@@ -168,6 +168,111 @@ impl Hull {
             _ => {}
         }
     }
+    // The two high bits of the live suit flags hide the contents, leaving
+    // the fixed cage and the mechanical couplings in the shared hull mesh.
+    fn service_rack(&mut self, site: Site, index: usize) {
+        let [x, y, z] = plan(site).racks[index];
+        let lot = company_game::eva::cassette(site, index);
+        let (ink, mark) = match lot.goods {
+            7 => ([92, 208, 255], "ICE"),
+            8 => ([163, 137, 255], "CO"),
+            6 => (GOLD, "FE"),
+            _ => ([228, 117, 64], "PT"),
+        };
+        let part = 50 + index as u8;
+        let lamp = part + 2;
+        let at = |dx: f32, dy: f32, dz: f32| [x + dx, y + dy, z + dz];
+        self.block(at(0., 0.88, 0.), [1.98, 0.27, 1.87], DARK, 0);
+        for j in -4..=4 {
+            self.block(
+                at(0., 0.72, 0.172 * j as f32),
+                [1.86, 0.067, 0.057],
+                IRON,
+                0,
+            );
+        }
+        for s in [-1., 1.] {
+            self.block(at(0., 0.44, s * 0.895), [1.96, 0.86, 0.12], IRON, 0);
+            self.block(at(0.93 * s, 0.41, 0.), [0.15, 0.74, 1.85], BONE, 0);
+            self.block(at(0.93 * s, 0.014, 0.), [0.11, 0.074, 1.46], BLACK, 0);
+            for j in -3..=3 {
+                self.panel(
+                    at(s * 0.93, -0.029, 0.205 * j as f32),
+                    [0.076, 0.104],
+                    ink,
+                    1,
+                );
+            }
+            self.cylinder(at(s * 0.42, 0.68, 0.), 1, 0.235, 0.11, BLACK, 0);
+            self.cylinder(at(s * 0.42, 0.596, 0.), 1, 0.115, 0.10, BRASS, 0);
+            self.block(at(s * 0.42, 0.037, -0.89), [0.38, 0.14, 0.065], ink, 1);
+            for t in [-1., 1.] {
+                self.cylinder(at(s * 0.92, 0., t * 0.84), 1, 0.064, 0.10, IRON, 0);
+                self.cylinder(at(s * 0.71, 0.08, t * 0.66), 1, 0.074, 0.27, GOLD, part);
+            }
+        }
+        self.panel(at(0., -0.003, 0.9), [1.28, 0.17], BLACK, 0);
+        self.stencil(
+            at(0., -0.012, 0.9),
+            if index == 0 { "A / CUT" } else { "B / ICE" },
+            0.016,
+            ink,
+            false,
+        );
+        self.block(at(0., 0.37, 0.), [1.59, 0.16, 1.54], BLACK, part);
+        if lot.goods == 7 {
+            for s in [-1., 1.] {
+                let x = s * 0.352;
+                self.cylinder(at(x, 0.265, 0.), 2, 0.248, 1.22, ink, part);
+                for t in [-1., 1.] {
+                    self.sleeve(
+                        at(x, 0.265, t * 0.605),
+                        at(x, 0.265, t * 0.701),
+                        [0.253, 0.09],
+                        12,
+                        BONE,
+                        part,
+                    );
+                    self.cylinder(at(x, 0.265, t * 0.453), 2, 0.269, 0.069, IRON, part);
+                }
+                self.panel(at(x, 0.009, 0.204), [0.092, 0.23], LAMP, lamp);
+            }
+        } else {
+            for j in -3..=3 {
+                let x = j as f32 * 0.177;
+                self.block(
+                    at(x, 0.205, 0.),
+                    [0.141, 0.21, 1.354],
+                    if j % 2 == 0 { IRON } else { BONE },
+                    part,
+                );
+                for s in [-1., 1.] {
+                    self.block(at(x, 0.072, s * 0.42), [0.107, 0.1, 0.38], ink, part);
+                    self.panel(at(x, 0.009, s * 0.54), [0.072, 0.055], ink, lamp);
+                }
+            }
+        }
+        self.block(at(0., -0.046, 0.), [1.71, 0.097, 0.26], DARK, part);
+        for j in -3..=3 {
+            let x = j as f32 * 0.226;
+            self.face(
+                [
+                    at(x - 0.025, -0.098, -0.107),
+                    at(x + 0.082, -0.098, -0.107),
+                    at(x - 0.025, -0.098, 0.107),
+                    at(x - 0.132, -0.098, 0.107),
+                ],
+                GOLD,
+                part,
+            );
+        }
+        self.panel(at(0., -0.112, 0.), [0.48, 0.255], BLACK, part);
+        let first = self.faces.len();
+        self.stencil(at(0., -0.118, 0.), mark, 0.019, LAMP, false);
+        for face in &mut self.faces[first..] {
+            face.material = lamp;
+        }
+    }
     fn rock_shell(&mut self, p: Part, accent: Paint) {
         let [x, y, z] = p.center;
         let point = |a: i32, b: i32| {
@@ -321,6 +426,7 @@ impl Hull {
             let [w, d, l] = part.half;
             match part.kind {
                 Kind::Dish => continue, // Open reflector built from the shared collision envelope below.
+                Kind::Rack(i) => h.service_rack(site, i),
                 Kind::Rock => h.rock_shell(part, ink),
                 Kind::Container | Kind::Array | Kind::Fin => {
                     let c = match part.kind {

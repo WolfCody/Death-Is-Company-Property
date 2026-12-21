@@ -20,6 +20,12 @@ impl Terminal {
             ];
         }
         let f = &self.payroll.freight;
+        if self.payroll.last.is_some() && f.intake[6..].iter().any(|&n| n > 0) && f.total() > 0 {
+            return [
+                "ДЖЕК, ОБШИВКУ ПРИНЯЛА.".into(),
+                "ЦЕНЫ В КАРГО > ТРЮМ".into(),
+            ];
+        }
         if f.incoming() != 0 && f.total() != 0 {
             return [
                 "ДЖЕК, ГРУЗ НА СКЛАДЕ.".into(),
@@ -195,6 +201,21 @@ impl Terminal {
                     1,
                     TEAL,
                 );
+                y += 11;
+            }
+            let intake = &self.payroll.freight.intake;
+            if intake[6..].iter().any(|&n| n > 0) {
+                let lots = (6..10)
+                    .filter(|&i| intake[i] > 0)
+                    .map(|i| {
+                        format!(
+                            "{} X{}",
+                            company_game::drill::shift::freight::GOODS[i],
+                            intake[i]
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                c.text(16, y, &format!("ВКД / {}", lots.join("   ")), 1, TEAL);
                 y += 11;
             }
             if book.pending() {

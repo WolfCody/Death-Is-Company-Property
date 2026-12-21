@@ -128,7 +128,12 @@ impl Freight {
         }
         (c.cylinders <= MAX_RESERVES
             && c.orders <= c.batches
-            && c.incoming() <= 13
+            && c.incoming()
+                <= if c.intake[..6].iter().any(|n| *n > 0) {
+                    17
+                } else {
+                    13
+                }
             && c.intake[..5].iter().all(|&v| v <= 1)
             && c.intake[5] <= 8
             && c.demand.is_none_or(|i| c.count(i) > 0)
@@ -272,11 +277,11 @@ mod tests {
         let mut p = Payroll::default();
         let encoded = p.encode();
         let old = encoded
-            .trim_end()
-            .rsplit_once('\n')
-            .unwrap()
-            .0
-            .replacen("NOON11", "NOON10", 1);
+            .lines()
+            .take(10)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replacen("NOON12", "NOON10", 1);
         assert_eq!(Payroll::decode(&old), Some(p.clone()));
         assert!(p.dispatch(p.waybill(Order::Buy).unwrap()));
         assert_eq!(p.cash, 165);

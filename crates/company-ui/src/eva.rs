@@ -9,7 +9,7 @@ use super::{
 };
 use company_game::{
     drill::Drill,
-    eva::{diff, plan, Command, Eva, Input, Status},
+    eva::{cassette, diff, plan, Command, Eva, Input, Status, ICE_AIR, RACK_A, RACK_B},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,12 @@ enum Key {
     Approach,
     Use,
     Home,
+    Salvage,
+    Ice,
 }
-const KEYS: [(Key, Rect); 9] = [
+const KEYS: [(Key, Rect); 11] = [
+    (Key::Salvage, rect(194, 173, 92, 34)),
+    (Key::Ice, rect(292, 173, 90, 34)),
     (Key::Menu, rect(8, 8, 69, 29)),
     (Key::Up, rect(9, 44, 68, 30)),
     (Key::Down, rect(9, 78, 68, 30)),
@@ -40,7 +44,7 @@ const PAD: [f32; 2] = [55., 159.];
 pub struct Visor {
     stick: Option<(i32, [f32; 2])>,
     look: Option<(i32, [f32; 2])>,
-    buttons: [Option<i32>; 9],
+    buttons: [Option<i32>; 11],
     turn: [f32; 2],
     signal: Option<Signal>,
     burn: f32,
@@ -56,7 +60,7 @@ pub fn camera(e: &Eva) -> Camera {
     }
 }
 pub fn flags(e: &Eva) -> u8 {
-    (0..3).fold(0, |mask, i| {
+    (0..3).fold(e.rig.empty_mask() << 6, |mask, i| {
         mask | (match e.status(i) {
             Status::Unknown => 0,
             Status::Green => 1,
@@ -134,6 +138,13 @@ impl Visor {
         }
         let cmd = match KEYS[j].0 {
             Key::Menu => return true,
+            Key::Ice => {
+                if d.melt_ice() {
+                    self.signal = Some(Signal::Cargo);
+                }
+                return false;
+            }
+            Key::Salvage => Command::Salvage,
             Key::Scan => Command::Scan,
             Key::Next => Command::Next,
             Key::Approach => Command::Approach,
@@ -144,7 +155,9 @@ impl Visor {
         if d.eva().is_none_or(|e| {
             e.cycle > 0.
                 || (cmd == Command::Use && !e.ready())
-                || (e.returning && matches!(cmd, Command::Scan | Command::Next | Command::Home))
+                || (e.returning
+                    && e.rack().is_none()
+                    && matches!(cmd, Command::Scan | Command::Next | Command::Home))
         }) {
             return false;
         }
@@ -170,6 +183,7 @@ impl Visor {
         self.turn[0] -= yaw;
         self.turn[1] -= pitch;
         let lift = u8::from(self.held(Key::Up)) as f32 - u8::from(self.held(Key::Down)) as f32;
+        let prev = d.rig();
         d.eva_step(
             Input {
                 strafe,
@@ -178,14 +192,88 @@ impl Visor {
                 yaw,
                 pitch,
                 brake: self.held(Key::Brake),
+                cut: self.held(Key::Use),
             },
             dt,
         );
         self.burn -= dt;
-        if d.eva().is_some_and(|e| e.thrust > 0.2) && self.burn <= 0. {
+        let rig = d.rig();
+        if rig.empty_mask() != prev.empty_mask() {
+            self.signal = Some(Signal::Cargo);
+        } else if !prev.tripped && rig.tripped {
+            self.signal = Some(Signal::Impact);
+        } else if rig.active && (!prev.active || self.burn <= 0.) {
+            self.signal = Some(Signal::Beam);
+            self.burn = 0.22;
+        } else if d.eva().is_some_and(|e| e.thrust > 0.2) && self.burn <= 0. {
             self.signal.get_or_insert(Signal::Burn);
             self.burn = 0.59;
         }
+    }
+    fn cutter(p: &mut Paint<'_>, e: &Eva, i: usize) {
+        let amount = e.rig.progress(i);
+        let hot = e.rig.heat;
+        let shade = [6, 17, 22, 255];
+        let heat = if hot > 0.73 || e.rig.tripped {
+            RED
+        } else {
+            AMBER
+        };
+        p.dim(rect(120, 40, 240, 19), shade, 220);
+        for (x, label, part, color) in [(126, "РЕЗ", amount, TEAL), (248, "НАГРЕВ", hot, heat)]
+        {
+            p.text(x, 42, label, color);
+            p.text(x + 66, 42, &format!("{:3}%", (part * 100.) as usize), WHITE);
+            p.fill(rect(x, 52, 104, 3), [41, 60, 68, 255]);
+            p.fill(rect(x, 52, (104. * part) as usize, 3), color);
+        }
+        if !e.rig.active {
+            return;
+        }
+        // Project the travelling cut in world space, tracking the crossbar
+        // even if the operator looks away from its centre.
+        let [mut x, mut y, z] = diff(e.target(e.selected), e.position);
+        x += (amount - 0.5) * 1.51;
+        y -= 0.13;
+        let (s, c) = e.yaw.sin_cos();
+        let (u, v) = e.pitch.sin_cos();
+        let along = x * s + y * c;
+        let depth = (along * v + z * u).max(0.05);
+        let a = 240. + (x * c - y * s) * 148.65 / depth;
+        let b = 108. - (z * v - along * u) * 148.65 / depth;
+        let px = |p: &mut Paint<'_>, x: f32, y: f32, r: usize, col: Color, alpha: u16| {
+            if x >= r as f32 && y >= r as f32 && x < WIDTH as f32 && y < HEIGHT as f32 {
+                p.dim(
+                    rect(x as usize - r, y as usize - r, 1 + 2 * r, 1 + 2 * r),
+                    col,
+                    alpha,
+                );
+            }
+        };
+        for n in 0..110 {
+            let f = n as f32 / 110.;
+            let x = a + (365. - a) * f;
+            let y = b + (171. - b) * f;
+            px(p, x, y, 2, [38, 164, 255, 255], 55);
+            px(p, x, y, 0, WHITE, 255);
+        }
+        for j in 0..21 {
+            let t = (e.age * 3.2 + j as f32 * 0.173).fract();
+            let angle = j as f32 * 2.40 + (e.age * 3.2).floor();
+            for trail in 0..4 {
+                let d = (36. * t - trail as f32).max(0.);
+                px(
+                    p,
+                    a + angle.cos() * d,
+                    b + angle.sin() * d,
+                    0,
+                    AMBER,
+                    (255. * (1. - t)) as u16,
+                );
+            }
+        }
+        px(p, a, b, 5, TEAL, 110);
+        px(p, a, b, 2, WHITE, 255);
     }
     pub fn render(&self, d: &Drill, out: &mut [Color]) {
         let (Some(e), Some(air), Some(out)) = (d.eva(), d.air(), out.get_mut(..WIDTH * HEIGHT))
@@ -214,7 +302,12 @@ impl Visor {
         if e.pulse > 0. {
             p.ring([240., 108.], (1.65 - e.pulse) * 153., 1.6, TEAL, 135);
         }
-        for i in 0..4 {
+        let targets = if e.rack().is_some() {
+            RACK_A..RACK_B + 1
+        } else {
+            0..4
+        };
+        for i in targets {
             if (i == 3) != (e.selected == 3) {
                 continue;
             }
@@ -270,10 +363,20 @@ impl Visor {
                 continue;
             }
             let (x, y) = (a as usize, b as usize);
-            let ink = match e.status(i) {
-                Status::Green | Status::Home => TEAL,
-                Status::Unknown => AMBER,
-                _ => RED,
+            let ink = if i >= RACK_A {
+                if e.rig.removed(i - RACK_A) {
+                    [128, 145, 149, 255]
+                } else if i == RACK_B {
+                    TEAL
+                } else {
+                    AMBER
+                }
+            } else {
+                match e.status(i) {
+                    Status::Green | Status::Home => TEAL,
+                    Status::Unknown => AMBER,
+                    _ => RED,
+                }
             };
             let r = if i == e.selected { 12 } else { 7 };
             for dx in [x - r, x + r - 4] {
@@ -287,7 +390,7 @@ impl Visor {
                 }
             }
             p.dim(rect(x - 9, y + r + 1, 18, 10), mask, 210);
-            p.text(x - 8, y + r + 2, ["01", "02", "03", "ПТ"][i], ink);
+            p.text(x - 8, y + r + 2, ["01", "02", "03", "ПТ", "A", "B"][i], ink);
         }
         p.fill(rect(239, 107, 2, 2), WHITE);
         p.dim(rect(86, 6, 303, 30), mask, 218);
@@ -309,7 +412,9 @@ impl Visor {
         center(
             &mut p,
             23,
-            if e.returning {
+            if e.rack().is_some() {
+                "ДЕМОНТАЖ"
+            } else if e.returning {
                 "ВОЗВРАТ / ПТ-6"
             } else {
                 "ВКД / ДЖЕК"
@@ -330,16 +435,62 @@ impl Visor {
             Status::Crushed => ("ЗАВАРЕН", RED),
             Status::Home => ("ПОЛСТАВКИ", TEAL),
         };
-        let detail = format!(
-            "{}   {:02} М   {}",
-            ["01", "02", "03", "ПТ"][e.selected],
-            e.distance(e.selected).ceil() as u16,
-            status
-        );
+        let detail = if let Some(i) = e.rack() {
+            let lot = cassette(e.site, i);
+            format!(
+                "{}  {} X{}  {:02} М",
+                ["A", "B"][i],
+                lot.label,
+                lot.units,
+                e.distance(e.selected).ceil() as u16
+            )
+        } else {
+            format!(
+                "{}   {:02} М   {}",
+                ["01", "02", "03", "ПТ", "A", "B"][e.selected],
+                e.distance(e.selected).ceil() as u16,
+                status
+            )
+        };
         p.dim(rect(129, 147, 222, 23), mask, 209);
-        center(&mut p, 150, &detail, ink);
+        center(
+            &mut p,
+            150,
+            &detail,
+            if e.rack() == Some(1) { TEAL } else { ink },
+        );
         let green = (0..3).find(|i| e.status(*i) == Status::Green);
-        let advice = if e.blocked {
+        let advice = if let Some(i) = e.rack() {
+            if e.rig.removed(i) {
+                if !e.rig.secured(i) {
+                    "УЗЕЛ УЖЕ ПУСТ"
+                } else if i == 1 && !e.rig.has_ice() {
+                    "ЛЁД ИЗРАСХОДОВАН"
+                } else if e.returning {
+                    "ГРУЗ ВЗЯТ / К ПТ-6"
+                } else {
+                    "СНЯТО / ШЛЮЗЫ ИЛИ ПТ-6"
+                }
+            } else if e.blocked {
+                "ПРЕГРАДА / ОБОЙДИ"
+            } else if e.assist {
+                "СБЛИЖЕНИЕ С УЗЛОМ"
+            } else if e.rig.tripped {
+                "ПЕРЕГРЕВ / ОХЛАЖДЕНИЕ"
+            } else if e.rig.active && e.rig.heat > 0.73 {
+                "ОТПУСТИ ДЛЯ ОХЛАЖДЕНИЯ"
+            } else if e.rig.active {
+                "РЕЗКА КРЕПЛЕНИЙ"
+            } else if e.can_cut() {
+                "ЗАЖМИ РЕЗАТЬ"
+            } else if e.distance(e.selected) > 3.65 {
+                "ПОДЛЕТИ К КАССЕТЕ"
+            } else if e.speed() >= 0.52 {
+                "ЗАЖМИ ТОРМОЗ"
+            } else {
+                "НАВЕДИСЬ ИЛИ ПОДЛЁТ"
+            }
+        } else if e.blocked {
             "ПРЕГРАДА / ОБОЙДИ"
         } else if e.ready() {
             "НАЖМИ ВХОД"
@@ -384,38 +535,37 @@ impl Visor {
             }
             return;
         }
-        center(&mut p, 160, advice, WHITE);
+        if let Some(i) = e.rack() {
+            if !e.rig.removed(i) {
+                Self::cutter(&mut p, e, i);
+            }
+        }
+        center(&mut p, 160, advice, if e.rig.tripped { RED } else { WHITE });
         let [dx, dy] = self.stick.map_or([0.; 2], |(_, v)| v);
         p.ring(PAD, 43., 43., BLACK, 108);
         p.ring(PAD, 43., 1., TEAL, 188);
         p.ring([PAD[0] + dx * 29., PAD[1] - dy * 29.], 11., 11., TEAL, 195);
-        p.dim(rect(194, 176, 188, 29), mask, 201);
-        p.text(
-            201,
-            181,
-            if e.returning {
-                "ГРУЗ ЕЩЁ НЕ СДАН"
-            } else {
-                "ПОИСК ШЛЮЗА / 3 УЗЛА"
-            },
-            TEAL,
-        );
-        p.text(
-            201,
-            193,
-            if e.returning {
-                "ДОБЕРИСЬ ДО БУКСИРА"
-            } else {
-                "ЗЕЛЁНЫЙ > ВХОД"
-            },
-            WHITE,
-        );
+        if !e.rig.has_ice() {
+            p.dim(rect(292, 173, 90, 34), mask, 226);
+            p.text(305, 179, "ГРУЗ ВКД", TEAL);
+            p.text(308, 192, &format!("{:02} ШТ", e.rig.units(e.site)), WHITE);
+        }
         for (k, r) in KEYS {
-            if e.returning && matches!(k, Key::Scan | Key::Next | Key::Home) {
+            if (e.returning && e.rack().is_none() && matches!(k, Key::Scan | Key::Next | Key::Home))
+                || (k == Key::Ice && !e.rig.has_ice())
+            {
                 continue;
             }
             let s = match k {
                 Key::Menu => "МЕНЮ",
+                Key::Salvage if e.rack().is_some() && (e.returning || e.previous_home()) => {
+                    "БУКСИР"
+                }
+                Key::Salvage if e.rack().is_some() => "ШЛЮЗЫ",
+                Key::Salvage => "КОРПУС",
+                Key::Ice => "ЛЁД > O2",
+                Key::Next if e.rack().is_some() => "УЗЕЛ >",
+                Key::Use if e.rack().is_some() => "РЕЗАТЬ",
                 Key::Up => "ВВЕРХ",
                 Key::Down => "ВНИЗ",
                 Key::Brake => "ТОРМОЗ",
@@ -426,7 +576,9 @@ impl Visor {
                 Key::Use => "ВХОД",
                 Key::Home => "К ПТ-6",
             };
-            let ink = if k == Key::Use && !e.ready() {
+            let ink = if (k == Key::Use && !e.ready() && !e.can_cut())
+                || (k == Key::Ice && air.capacity - air.left < 1.)
+            {
                 [131, 146, 151, 255]
             } else if k == Key::Approach || k == Key::Use {
                 AMBER
@@ -436,12 +588,19 @@ impl Visor {
             let down = self.held(k);
             p.dim(r, if down { ink } else { mask }, 220);
             p.fill(rect(r.x, r.y, r.w, 2), ink);
-            p.text(
-                r.x + (r.w - s.chars().count() * 8) / 2,
-                r.y + r.h / 2 - 4,
-                s,
-                if down { BLACK } else { ink },
-            );
+            let color = if down { BLACK } else { ink };
+            if k == Key::Ice {
+                let gain = (air.capacity - air.left).clamp(0., ICE_AIR) as u32;
+                p.text(r.x + 13, r.y + 6, s, color);
+                p.text(r.x + 25, r.y + 19, &format!("+{gain:02} С"), color);
+            } else {
+                p.text(
+                    r.x + (r.w - s.chars().count() * 8) / 2,
+                    r.y + r.h / 2 - 4,
+                    s,
+                    color,
+                );
+            }
         }
     }
 }

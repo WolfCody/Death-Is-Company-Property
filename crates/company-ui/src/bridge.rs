@@ -594,7 +594,7 @@ impl Terminal {
                     "     СТОЙ 2 С. ШЛЮЗ ТОЖЕ ДАЁТ ВОЗДУХ.",
                     "04   ВКД > ПОДЛЁТ > ВХОД НА ПТ-6.",
                     "     В КАРГО МЕНЯЙ ЛОМ НА КР ИЛИ О2.",
-                    "     2 И 5 ЗАЯВОК ДАЮТ +10 И +20 С О2.",
+                    "05   КОРПУС > ПОДЛЁТ > ЗАЖМИ РЕЗАТЬ.",
                 ]
                 .iter()
                 .enumerate()
@@ -741,10 +741,19 @@ impl Terminal {
                         TEAL,
                     );
                 }
+                let lot = company_game::eva::cassette(job.site, 0);
+                let mounts = self.payroll.stripped_mounts(flight);
+                let exterior = match mounts {
+                    0 => format!("КОРПУС / {} X{} + ЛЁД", lot.label, lot.units),
+                    1 => "КОРПУС / ОСТАЛСЯ ЛЁД".into(),
+                    2 => format!("КОРПУС / {} X{}", lot.label, lot.units),
+                    _ => "КОРПУС / ВСЁ СНЯТО".into(),
+                };
+                c.text(16, 177, &exterior, 1, TEAL);
                 let (name, price) = self.gun_label(self.loadout());
                 c.text(
                     16,
-                    169,
+                    164,
                     &format!(
                         "ВЫХОД С {}   ОСТАНЕТСЯ {} КР",
                         name,

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Free flight between the PT-6 and an unpressurised hull. Coordinates in metres.
 //! Forward is +Y, starboard +X, dorsal +Z. Rendering consumes the same plan.
+#[path = "eva_salvage.rs"]
+mod salvage;
+pub use salvage::{cassette, Cassette, Rig, ICE_AIR, RACK_A, RACK_B};
 use std::sync::OnceLock;
 use wolf_engine::noon::Site;
 pub type Point = [f32; 3];
@@ -37,6 +40,7 @@ pub enum Kind {
     Fin,
     Array,
     Dish,
+    Rack(usize),
     Rock,
     Mast,
     Tug,
@@ -65,6 +69,7 @@ impl Part {
 }
 pub struct Plan {
     pub doors: [Point; 3],
+    pub racks: [Point; 2],
     pub parts: Vec<Part>,
     pub tint: [u8; 3],
     pub title: &'static str,
@@ -143,10 +148,17 @@ impl Plan {
         };
         let mut p = Self {
             doors,
+            racks: salvage::racks(site, doors),
             tint,
             title,
             parts: Vec::with_capacity(32),
         };
+        for (i, [x, y, z]) in p.racks.into_iter().enumerate() {
+            p.slab(Rack(i), [x, y + 0.5, z], [1.03, 0.5, 0.97]);
+            let end = doors[i * 2][1] + 1.6;
+            p.tube(Mast, [x, (y + end) * 0.5, z], 1, 0.25, (end - y) * 0.5);
+            p.tube(Mast, [x - x.signum() * 1.58, end, z], 0, 0.24, 1.58);
+        }
         p.tube(Tug, [0., -9., 0.], 1, 2.85, 4.);
         for s in [-1., 1.] {
             p.tube(Engine, [s * 3.5, -9.8, -0.45], 1, 1.22, 3.);
@@ -257,12 +269,14 @@ pub struct Input {
     pub yaw: f32,
     pub pitch: f32,
     pub brake: bool,
+    pub cut: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Scan,
     Next,
     Approach,
+    Salvage,
     Use,
     Home,
 }
@@ -295,6 +309,8 @@ pub struct Eva {
     pub blocked: bool,
     pub thrust: f32,
     pub age: f32,
+    pub rig: Rig,
+    before_rack: usize,
     open: usize,
     known: u8,
     via: Vec<Point>,
@@ -317,6 +333,8 @@ impl Eva {
             blocked: false,
             thrust: 0.,
             age: 0.,
+            rig: Rig::default(),
+            before_rack: 1,
             open,
             known: 0,
             via: Vec::new(),
@@ -335,7 +353,12 @@ impl Eva {
         e
     }
     pub fn target(&self, i: usize) -> Point {
-        plan(self.site).doors.get(i).copied().unwrap_or(TUG)
+        let plan = plan(self.site);
+        match i {
+            0..=2 => plan.doors[i],
+            RACK_A | RACK_B => plan.racks[i - RACK_A],
+            _ => TUG,
+        }
     }
     pub fn standoff(&self, i: usize) -> Point {
         let mut p = self.target(i);
@@ -345,11 +368,16 @@ impl Eva {
     pub fn distance(&self, i: usize) -> f32 {
         length(diff(self.target(i), self.position))
     }
+    pub fn previous_home(&self) -> bool {
+        self.before_rack == 3
+    }
     pub fn speed(&self) -> f32 {
         length(self.velocity)
     }
     pub fn status(&self, i: usize) -> Status {
-        if i >= 3 {
+        if i > 3 {
+            Status::Unknown
+        } else if i == 3 {
             Status::Home
         } else if self.known & (1 << i) == 0 {
             Status::Unknown
@@ -393,7 +421,33 @@ impl Eva {
         if self.cycle > 0. {
             return;
         }
+        if matches!(c, Command::Next | Command::Home | Command::Salvage) {
+            self.rig.active = false;
+        }
         match c {
+            Command::Salvage => {
+                if self.rack().is_some() {
+                    self.selected = self.before_rack;
+                } else {
+                    self.before_rack = self.selected;
+                    self.selected = if self.rig.removed(0) && !self.rig.removed(1) {
+                        RACK_B
+                    } else {
+                        RACK_A
+                    };
+                }
+                self.assist = false;
+                self.blocked = false;
+            }
+            Command::Next if self.rack().is_some() => {
+                self.selected = if self.selected == RACK_A {
+                    RACK_B
+                } else {
+                    RACK_A
+                };
+                self.assist = false;
+                self.blocked = false;
+            }
             Command::Scan => {
                 self.pulse = 1.65;
                 self.sense(10.5);
@@ -544,13 +598,19 @@ impl Eva {
         self.sense(5.8);
         // Latch only when entering the approach bubble, so a deliberate
         // target change during a slow drift is not immediately undone.
-        if !self.returning && !self.assist && self.selected != 3 {
-            for i in 0..3 {
+        if !self.assist && self.selected != 3 {
+            let targets = if self.rack().is_some() {
+                RACK_A..RACK_B + 1
+            } else {
+                0..3
+            };
+            for i in targets {
                 if self.distance(i) < 3.8 && length(diff(self.target(i), previous)) >= 3.8 {
                     self.selected = i;
                 }
             }
         }
+        self.cut_step(input.cut, dt);
         None
     }
 }

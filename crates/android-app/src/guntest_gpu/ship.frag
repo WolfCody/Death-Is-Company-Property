@@ -110,6 +110,11 @@ void main() {
         float key=max(dot(n,sun),0.);
         float fill=max(dot(n,normalize(vec3(.78,-.15,-.64))),0.);
         float rim=pow(1.-clamp(abs(dot(ray,n)),0.,1.),3.);
+        // High bits mark salvaged cassettes. Keep their empty frames.
+        if(mat>=50){
+            if((u_links & (64 << ((mat-50)&1)))!=0) discard;
+            mat=mat>=52?1:0;
+        }
         if(mat>=40){
             int state=(u_links >> (2*(mat-40)))&3;
             c=state==0?vec3(1.,.56,.094):state==1?vec3(.19,1.,.73):vec3(1.,.09,.04);
