@@ -3,6 +3,7 @@
 use kira::sound::{static_sound::StaticSoundData, PlaybackPosition::Samples};
 use std::{io::Cursor, sync::OnceLock};
 
+pub mod score;
 const RATE: usize = 48_000;
 const TAKES: usize = 4;
 const HANDLING: usize = 2 * TAKES * RATE;
@@ -19,7 +20,7 @@ const STEPS: [&[u8]; 6] = [
 ];
 
 struct Bank {
-    cabin: [StaticSoundData; 6],
+    cabin: [StaticSoundData; 7],
     rifle: StaticSoundData,
     breaker: [StaticSoundData; 3],
     pm: [StaticSoundData; 4],
@@ -151,15 +152,17 @@ pub enum Cabin {
     Latch,
     Hull,
     Ring,
+    Auger,
 }
 impl Cabin {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Drive,
         Self::Laser,
         Self::Reel,
         Self::Latch,
         Self::Hull,
         Self::Ring,
+        Self::Auger,
     ];
 }
 
@@ -191,6 +194,14 @@ fn cabin_sound(cue: Cabin) -> StaticSoundData {
                     let hammer = (-26. * (t % 0.078)).exp();
                     (0.095 * tone(842.) + 0.065 * tone(1141.) + 0.03 * tone(2074.)) * (0.4 + hammer)
                         + 0.065 * hammer * n
+                }
+                Cabin::Auger => {
+                    let teeth = (-68. * (t % 0.038)).exp();
+                    0.067 * tone(93.75)
+                        + 0.044 * tone(187.5)
+                        + 0.039 * tone(375.)
+                        + low * 0.22
+                        + teeth * (low * 0.49 + n * 0.085)
                 }
                 Cabin::Hull => {
                     (0.42 * tone(145. - 175. * t) + 0.7 * low + 0.1 * n) * (-15. * t).exp()
@@ -288,6 +299,7 @@ pub mod android {
     use std::time::Duration;
 
     pub struct Mixer {
+        pub music: score::Fader,
         manager: AudioManager<DefaultBackend>,
         bank: DrillBank,
     }
@@ -306,9 +318,16 @@ pub mod android {
                 ),
                 ..AudioManagerSettings::default()
             };
-            let manager =
+            let mut manager =
                 AudioManager::<DefaultBackend>::new(settings).map_err(|e| e.to_string())?;
-            Ok(Self { manager, bank })
+            let music = manager
+                .play(score::Score::default())
+                .map_err(|e| e.to_string())?;
+            Ok(Self {
+                manager,
+                bank,
+                music,
+            })
         }
         pub fn cabin(&mut self, cue: Cabin) {
             let _ = self.manager.play(self.bank.cabin(cue));

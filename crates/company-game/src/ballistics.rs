@@ -129,8 +129,13 @@ impl Drill {
     pub(super) fn fire(&mut self, view: DrillView) {
         let eye = [view.x, view.y, view.z];
         let (sp, cp) = view.pitch.sin_cos();
-        let (_, ahead) = basis(view.yaw);
-        let axis = [ahead.x * cp, ahead.y * cp, sp];
+        let (right, ahead) = basis(view.yaw);
+        let [x, y] = self.aim_offset();
+        let (sr, cr) = view.roll.sin_cos();
+        let (side, up) = (x * cr + y * sr, y * cr - x * sr);
+        let scale = (1. + side * side + up * up).sqrt().recip();
+        let flat = (ahead * (cp - sp * up) + right * side) * scale;
+        let axis = [flat.x, flat.y, (sp + cp * up) * scale];
         let depth = self
             .contact(eye, axis, RANGE, true)
             .map_or(RANGE, |c| c.distance);

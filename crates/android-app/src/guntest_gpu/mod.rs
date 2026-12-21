@@ -63,7 +63,7 @@ pub struct ArenaGpu {
     static_vertices: i32,
     dynamic: Vec<Vertex>,
     smoke: Vec<Vertex>,
-    world_uniforms: [i32; 7],
+    world_uniforms: [i32; 8],
     post_uniforms: [i32; 5],
     max_size: i32,
     thread_local: PhantomData<Rc<()>>,
@@ -328,6 +328,7 @@ impl ArenaGpu {
             c"u_scale",
             c"u_lamp",
             c"u_flash",
+            c"u_mine",
         ]
         .map(|name| uniform(this.programs[0], name));
         this.post_uniforms = [
@@ -549,6 +550,15 @@ impl ArenaGpu {
             }
             gl::glUniform2f(self.world_uniforms[4], scale[0], scale[1]);
             gl::glUniform1f(self.world_uniforms[5], lighting.flashlight as u8 as f32);
+            use wolf_engine::noon::Site;
+            gl::glUniform1f(
+                self.world_uniforms[7],
+                match self.station {
+                    Some(Site::Mine) => 1.,
+                    Some(Site::Pit) => 2.,
+                    _ => 0.,
+                },
+            );
             gl::glUniform1f(self.world_uniforms[6], lighting.muzzle_flash.clamp(0., 1.));
             // The donor's opaque static quads are authored CCW; cull their
             // backfaces to avoid running the cement shader on hidden faces.

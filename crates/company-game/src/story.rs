@@ -9,11 +9,20 @@ pub enum Flight {
     Tanker,
     Relay,
     Vault,
+    Mine,
+    Pit,
 }
 pub const VAULT_PREMIUM: i64 = 510;
 pub const LIVE_BONUS: i64 = 240;
 impl Flight {
-    pub const FREE: [Self; 4] = [Self::Ferry, Self::Tanker, Self::Relay, Self::Vault];
+    pub const FREE: [Self; 6] = [
+        Self::Ferry,
+        Self::Tanker,
+        Self::Relay,
+        Self::Vault,
+        Self::Mine,
+        Self::Pit,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,8 +483,8 @@ pub struct Logbook {
     done: usize,
     pub(crate) pending: bool,
     ending: Option<Ending>,
-    pub(crate) sold: [u8; 5],
-    wrecks: [u32; 4],
+    pub(crate) sold: [u8; 7],
+    wrecks: [u32; 6],
 }
 impl Logbook {
     pub fn done(&self) -> usize {
@@ -511,6 +520,8 @@ impl Logbook {
             Flight::Tanker => self.wrecks[1].saturating_add(1),
             Flight::Relay => self.wrecks[2].saturating_add(1),
             Flight::Vault => self.wrecks[3].saturating_add(1),
+            Flight::Mine => self.wrecks[4].saturating_add(1),
+            Flight::Pit => self.wrecks[5].saturating_add(1),
         }
     }
     pub fn order(&self, flight: Flight) -> Option<Order> {
@@ -534,6 +545,30 @@ impl Logbook {
             return Some(order);
         }
         let n = self.serial(flight) as usize;
+        if flight == Flight::Mine || flight == Flight::Pit {
+            let pit = flight == Flight::Pit;
+            let (a, b) = if n % 2 == 1 { (1, 2) } else { (2, 1) };
+            return Some(Order {
+                site: if pit { Pit } else { Mine },
+                name: if pit { "РАЗЛОМ" } else { "ЖИЛА-12" },
+                guards: if pit { 8 } else { 6 },
+                task: if pit { Seals(a, b, 4) } else { Trace(a, 4) },
+                brief: if pit {
+                    "ИНА: ПРОВЕРЬ ОБА ЗАТВОРА. БУРИ КРАСНУЮ ЖИЛУ ЧЕТЫРЕ СЕКУНДЫ. ЕСЛИ В КЕРНЕ ЕСТЬ ЗУБЫ, СДАЙ ЕГО КАК РУДУ."
+                } else {
+                    "ИНА: НАСТРОЙ БУР НА ПУЛЬТЕ. У СИНИХ КРИСТАЛЛОВ НАЖМИ BORE. ДВЕ С ПОЛОВИНОЙ СЕКУНДЫ БУДЕТ ШУМНО. ОТОЙДЁШЬ ИЛИ ВЫСТРЕЛИШЬ, ПРИДЁТСЯ НАЧАТЬ ЗАНОВО."
+                },
+                signal: if pit {
+                    ["В КЕРНЕ ТВОЯ ПЛОМБА.", "СМЕНА ЕЩЁ ИДЁТ."]
+                } else {
+                    ["КОБАЛЬТ В ТРЮМ.", "СТУК ПРОДОЛЖАЕТСЯ."]
+                },
+                price: if pit { 760 } else { 480 },
+                finding: "",
+                keep: "",
+                reply: ["", ""],
+            });
+        }
         if flight == Flight::Vault {
             return Some(Order {
                 name: "СЛЕПОК-17",
@@ -663,8 +698,10 @@ impl Logbook {
             f.next()?.parse().ok()?,
             0,
             0,
+            0,
+            0,
         ];
-        let wrecks = [f.next()?.parse().ok()?, f.next()?.parse().ok()?, 0, 0];
+        let wrecks = [f.next()?.parse().ok()?, f.next()?.parse().ok()?, 0, 0, 0, 0];
         let book = Self {
             done,
             kept,

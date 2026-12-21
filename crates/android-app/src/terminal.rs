@@ -321,6 +321,7 @@ impl AppUi {
                 self.terminal.touch_down(id, point);
             } else {
                 self.terminal.touch_up(id, point);
+                self.controls.set_four(self.terminal.settings().four);
                 if self.is_drill() {
                     self.drill = Some(if self.terminal.campaign {
                         self.paused_shift
@@ -552,6 +553,7 @@ impl AppUi {
                 salvage: drill.site().is_some(),
                 kills: drill.kills(),
                 nearest: drill.nearest_hostile(),
+                aim: drill.aim_offset(),
                 sight: drill.sight(),
                 complete: complete && drill.station().is_none(),
                 failed,
@@ -819,7 +821,7 @@ pub fn run(app: AndroidApp) {
     let mut checkpoint = (!ui.terminal.save_error)
         .then(|| crate::payroll_save::Checkpoint::new(ui.terminal.payroll.clone()));
     // Decode the shared banks away from the first trigger/footstep.
-    if ui.terminal.settings().sfx {
+    if ui.terminal.settings().sfx || ui.terminal.settings().music {
         let _ = std::thread::Builder::new()
             .name("company-sfx".into())
             .spawn(|| {
@@ -830,6 +832,7 @@ pub fn run(app: AndroidApp) {
     }
     let mut audio: Option<Mixer> = None;
     let mut audio_failed = false;
+    let mut contact_until = Instant::now();
     let mut photo_job: Option<std::sync::mpsc::Receiver<Result<String, String>>> = None;
     let mut window: Option<NativeWindow> = None;
     let mut gpu: Option<GpuWindow> = None;
@@ -958,7 +961,7 @@ pub fn run(app: AndroidApp) {
                             log::warn!("Company could not save preferences: {error}");
                         }
                     }
-                    if !settings.sfx {
+                    if !settings.sfx && !settings.music {
                         audio = None;
                         audio_failed = false;
                     }
@@ -1034,6 +1037,20 @@ pub fn run(app: AndroidApp) {
             && focused
             && ui.active_scene()
             && window.as_ref().is_some_and(|w| w.width() > w.height());
+        let foreground = resumed && focused && window.is_some();
+        let prefs = ui.terminal.settings();
+        if !foreground || !(prefs.sfx || prefs.music) {
+            audio = None;
+            audio_failed = false;
+        } else if audio.is_none() && !audio_failed {
+            match Mixer::new() {
+                Ok(mixer) => audio = Some(mixer),
+                Err(error) => {
+                    log::warn!("Company audio unavailable: {error}");
+                    audio_failed = true;
+                }
+            }
+        }
         if active && active_now {
             accumulated = (accumulated + now.duration_since(clock)).min(TICK * 4);
             while accumulated >= TICK {
@@ -1061,19 +1078,13 @@ pub fn run(app: AndroidApp) {
                     }
                 }
                 let cabin = ui.ship.take_signal();
+                if events.shot || events.hostile.is_some() || events.alarm {
+                    contact_until = now + Duration::from_secs(5);
+                }
                 if ui.terminal.settings().sfx
                     && (!events.is_empty() || cabin.is_some())
                     && !audio_failed
                 {
-                    if audio.is_none() {
-                        match Mixer::new() {
-                            Ok(mixer) => audio = Some(mixer),
-                            Err(error) => {
-                                log::warn!("GuNTest audio unavailable: {error}");
-                                audio_failed = true;
-                            }
-                        }
-                    }
                     if let Some(mixer) = &mut audio {
                         if let Some(signal) = cabin {
                             use company_audio::Cabin;
@@ -1086,6 +1097,9 @@ pub fn run(app: AndroidApp) {
                                 Signal::Impact => Cabin::Hull,
                                 Signal::Ring => Cabin::Ring,
                             });
+                        }
+                        if events.drill_motor {
+                            mixer.cabin(company_audio::Cabin::Auger);
                         }
                         if events.alarm {
                             mixer.cabin(company_audio::Cabin::Ring);
@@ -1111,9 +1125,27 @@ pub fn run(app: AndroidApp) {
                 ui.render_fps = 0;
                 frames = 0;
                 frame_sample = now;
-                audio = None;
-                audio_failed = false;
             }
+        }
+        if let Some(mixer) = &audio {
+            use company_audio::score::Cue;
+            use wolf_engine::noon::Site;
+            let cue = match ui.terminal.screen() {
+                _ if !prefs.music => Cue::Off,
+                Screen::Drill if now < contact_until => Cue::Contact,
+                Screen::Drill => match ui.drill.as_ref().and_then(Drill::site) {
+                    Some(Site::Mine) => Cue::Vein,
+                    Some(Site::Pit) => Cue::Furnace,
+                    _ => Cue::Salvage,
+                },
+                Screen::Orbit | Screen::Helm | Screen::Recall => Cue::Orbit,
+                Screen::Dock | Screen::Walk | Screen::Bridge(_) | Screen::Exchange => Cue::Dock,
+                _ => Cue::Terminal,
+            };
+            if !ui.is_drill() {
+                contact_until = now;
+            }
+            mixer.music.set(cue);
         }
         if let (Some(save), Some(dir)) = (&mut checkpoint, &preferences_dir) {
             if let Some(result) = save.flush(dir, &ui.terminal.payroll, now) {
@@ -1378,14 +1410,14 @@ mod tests {
         let d = ui.drill.as_ref().unwrap();
         assert_eq!(d.site().unwrap().name(), "RELAY");
         assert_eq!(d.hostile_count(), 6);
-        tap(&mut ui, 380., 116.);
+        tap(&mut ui, 47., 33.);
         for _ in 0..30 {
             ui.step();
         }
         assert!(hud::supply_balance(ui.drill.as_ref().unwrap()).is_none());
         tap(&mut ui, 416., 161.);
         assert!(ui.drill.as_ref().unwrap().pistol());
-        tap(&mut ui, 380., 116.);
+        tap(&mut ui, 47., 33.);
         for _ in 0..30 {
             ui.step();
         }
@@ -1950,7 +1982,7 @@ mod tests {
         assert!(ui.drill.as_ref().unwrap().flashlight());
         ui.frame(true);
         assert!(baseline != ui.pixels);
-        tap(&mut ui, 374., 117.);
+        tap(&mut ui, 47., 33.);
         for _ in 0..30 {
             ui.step();
         }
@@ -2127,5 +2159,41 @@ mod tests {
         ui.pointer_edge(2, exit, true, Some(v), false);
         ui.pointer_edge(2, exit, false, Some(v), false);
         assert_eq!(ui.terminal.screen(), Screen::Suit);
+    }
+
+    #[test]
+    fn shafts_deploy_from_scanner_and_four_pointers_drive_one_step() {
+        for (row, count) in [(60., 6), (96., 8)] {
+            let mut ui = AppUi::new();
+            dispatch(&mut ui);
+            for (x, y) in [(170., 155.), (262., row), (280., 210.)] {
+                tap(&mut ui, x, y);
+            }
+            let d = ui.drill.as_ref().unwrap();
+            assert_eq!(d.hostile_count(), count);
+            let initial = d.view();
+            for (id, p) in [
+                (2, [55., 160.]),
+                (4, [312., 100.]),
+                (0, [48., 32.]),
+                (9, [442., 32.]),
+            ] {
+                edge(&mut ui, id, p, true);
+            }
+            move_touch(&mut ui, 2, [55., 120.]);
+            move_touch(&mut ui, 4, [324., 96.]);
+            assert!(ui.step().shot);
+            for _ in 0..23 {
+                ui.step();
+            }
+            let d = ui.drill.as_ref().unwrap();
+            assert!(d.view().y > initial.y && d.view().yaw != initial.yaw && d.sight() == 1.);
+            assert_eq!(d.aim_offset(), [0., 0.]);
+            ui.cancel();
+            for _ in 0..24 {
+                assert!(!ui.step().shot);
+            }
+            assert_eq!(ui.drill.as_ref().unwrap().sight(), 0.);
+        }
     }
 }

@@ -67,15 +67,45 @@ impl<'a> GridCollision<'a> {
         (1..=count).all(|i| self.can_occupy(offset(from, travel, i as f32 / count as f32), radius))
     }
     fn clear(self, from: Vec2, to: Vec2) -> bool {
-        let travel = diff(to, from);
-        let distance = travel.length();
-        let dir = unit(travel);
-        // Match the donor flat-level projectile sample spacing.
-        let count = (distance / 0.035).ceil().max(1.) as usize;
-        (0..=count).all(|i| {
-            let p = offset(from, dir, (i as f32 * 0.035).min(distance));
-            !self.solid(p.x.floor() as i32, p.y.floor() as i32)
-        })
+        // Cross each grid boundary once, including both neighbours at a
+        // corner. A diagonal crack is too narrow to see or fire through.
+        let axis = |a: f32, b: f32| {
+            let d = b - a;
+            if d == 0. {
+                return (0, f32::INFINITY, f32::INFINITY);
+            }
+            let step = if d > 0. { 1 } else { -1 };
+            let next = if step > 0 { a.floor() + 1. } else { a.floor() };
+            (step, (next - a) / d, d.abs().recip())
+        };
+        let (sx, mut tx, dx) = axis(from.x, to.x);
+        let (sy, mut ty, dy) = axis(from.y, to.y);
+        let (mut x, mut y) = (from.x.floor() as i32, from.y.floor() as i32);
+        let (end_x, end_y) = (to.x.floor() as i32, to.y.floor() as i32);
+        for _ in 0..=self.width + self.height {
+            if self.solid(x, y) {
+                return false;
+            }
+            if x == end_x && y == end_y {
+                return true;
+            }
+            if x == end_x || (y != end_y && ty < tx) {
+                y += sy;
+                ty += dy;
+            } else if y == end_y || tx < ty {
+                x += sx;
+                tx += dx;
+            } else {
+                if self.solid(x + sx, y) || self.solid(x, y + sy) {
+                    return false;
+                }
+                x += sx;
+                y += sy;
+                tx += dx;
+                ty += dy;
+            }
+        }
+        false
     }
 }
 
@@ -146,6 +176,29 @@ fn heard(grid: GridCollision<'_>, a: Vec2, n: NoiseStimulus) -> bool {
         inside = solid;
     }
     distance + walls as f32 * 4.5 <= reach
+}
+// Search the four shoulders of nearby wall ends. No per-frame allocation.
+// Positions sit just far enough behind a corner to deliberately lean out.
+fn shoulders(g: GridCollision<'_>, p: Vec2) -> impl Iterator<Item = Vec2> + '_ {
+    let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+    (-3..=3)
+        .flat_map(move |dy| (-3..=3).map(move |dx| (x + dx, y + dy)))
+        .filter(move |&(a, b)| !g.solid(a, b))
+        .flat_map(move |(a, b)| {
+            [(1, 0), (0, 1), (-1, 0), (0, -1)]
+                .into_iter()
+                .flat_map(move |(u, v)| {
+                    [-1, 1].into_iter().filter_map(move |sign| {
+                        if !g.solid(a + u, b + v) || g.solid(a + u + v * sign, b + v - u * sign) {
+                            return None;
+                        }
+                        Some(Vec2::new(
+                            a as f32 + 0.5 + (u + v * sign) as f32 * 0.24,
+                            b as f32 + 0.5 + (v - u * sign) as f32 * 0.24,
+                        ))
+                    })
+                })
+        })
 }
 fn peek(grid: GridCollision<'_>, p: Vec2, t: Vec2) -> f32 {
     if clear(grid, p, t) {
@@ -286,7 +339,15 @@ impl Agent {
             self.goal = self.pos;
             return;
         }
-        for p in POSTS.into_iter().chain([t, self.pos]).chain(post) {
+        let flank_axis = side(unit(diff(t, self.pos)));
+        let wing = if i < 4 { -1. } else { 1. };
+        let nearby = shoulders(g, self.pos).take(if station { 32 } else { 0 });
+        for p in POSTS
+            .into_iter()
+            .chain([t, self.pos])
+            .chain(post)
+            .chain(nearby)
+        {
             if !local(p)
                 || !g.can_occupy(p, 0.23)
                 || posts
@@ -303,6 +364,9 @@ impl Agent {
             let mut score = -0.67 * travel;
             if hide {
                 score += if exposed { -12. } else { 3. };
+                if station && !exposed && !clear(g, self.pos, p) {
+                    score -= 3.;
+                }
             } else if !visible && !flanking {
                 score -= dist * 1.6;
             } else {
@@ -310,7 +374,26 @@ impl Agent {
                 score += cover * 9. + if exposed { 2. } else { 0. }
                     - (dist - preferred).abs() * if station { 1.18 } else { 0.56 };
                 if flanking {
-                    score -= (p.x - lane).abs() * 0.88;
+                    score -= if station {
+                        let flank = dot(diff(p, t), flank_axis);
+                        (flank - wing * 4.2).abs() * 1.15
+                    } else {
+                        (p.x - lane).abs() * 0.88
+                    };
+                }
+            }
+            if station && !hide {
+                // Stay out of a covering partner's line to our last contact.
+                for (j, b) in posts.iter().enumerate() {
+                    if i == j || b.health == 0 || b.track < 0.1 || b.interrupted() {
+                        continue;
+                    }
+                    let ray = diff(t, b.pos);
+                    let v = diff(p, b.pos);
+                    let k = dot(ray, v) / dot(ray, ray).max(0.01);
+                    if (0.03..1.).contains(&k) && diff(v, ray * k).length() < 0.72 {
+                        score -= 7.;
+                    }
                 }
             }
             if score > best {
@@ -368,7 +451,9 @@ impl Squad {
         self.active = site.guards().len();
         for (i, a) in self.team[..self.active].iter_mut().enumerate() {
             a.pos = site.guards()[i];
-            a.post = (site == Site::Vault && i >= 4).then_some(a.pos);
+            a.post = ((site == Site::Vault && i >= 4)
+                || (matches!(site, Site::Mine | Site::Pit) && i >= self.active - 2))
+                .then_some(a.pos);
             let i = guard_role(i);
             a.goal = a.pos;
             a.waypoint = a.pos;
@@ -423,8 +508,7 @@ impl Squad {
         }
         let hard = self.station.is_some();
         self.shots.fill(None);
-        let snapshot = self.team;
-        let peers = &snapshot[..self.active];
+        let mut snapshot = self.team;
         let target = offset(hero, self.aim_offset, 1.);
         let radio = self
             .contact
@@ -439,6 +523,7 @@ impl Squad {
         let mut standing = 0;
         for (i, a) in self.team[..self.active].iter_mut().enumerate() {
             let role = guard_role(i);
+            let peers = &snapshot[..self.active];
             a.flash = (a.flash - dt).max(0.);
             let alive = a.health > 0;
             let old = a.pos;
@@ -481,12 +566,12 @@ impl Squad {
                     }
                 } else if let Some(n) = noise.filter(|n| heard(grid, a.pos, *n)) {
                     // A sound indicates a tile, not the target's exact subcell coordinates.
-                    a.memory = Some(Vec2::new(
-                        n.position.x.floor() + 0.5,
-                        n.position.y.floor() + 0.5,
-                    ));
+                    let cell = Vec2::new(n.position.x.floor() + 0.5, n.position.y.floor() + 0.5);
+                    if !hard || a.memory.is_none_or(|p| p.distance(cell) > 0.9) {
+                        a.think = 0.;
+                    }
+                    a.memory = Some(cell);
                     a.seen = 3.8;
-                    a.think = 0.;
                 } else if let Some((last, _)) = radio.filter(|_| a.seen < 1.) {
                     a.memory = Some(last);
                     a.seen = 2.8;
@@ -494,13 +579,16 @@ impl Squad {
                 }
                 a.think -= dt;
                 if a.think <= 0. {
+                    let previous = a.goal;
                     a.choose(i, grid, peers, sees, hard);
                     a.think = if hard {
                         0.23 + a.dice() * 0.20
                     } else {
                         0.55 + a.dice() * 0.33
                     };
-                    a.route = 0.;
+                    if !hard || a.goal.distance(previous) > 0.15 {
+                        a.route = 0.;
+                    }
                 }
                 let goal = a.memory.unwrap_or(a.goal);
                 let mut bearing = diff(goal, a.pos);
@@ -527,7 +615,15 @@ impl Squad {
                 if !grid.can_occupy(a.eye(), 0.08) || !clear(grid, a.pos, a.eye()) {
                     a.lean = 0.;
                 }
-                let hold = !a.interrupted() && (wanted != 0. || (sees && a.burst > 0));
+                let crossing = hard
+                    && peers
+                        .iter()
+                        .enumerate()
+                        .any(|(j, b)| j != i && b.health > 0 && b.burst > 0 && b.track > 0.15);
+                let changing_side =
+                    hard && role == 1 && crossing && a.burst == 0 && a.cooldown > 0.;
+                let hold =
+                    !a.interrupted() && !changing_side && (wanted != 0. || (sees && a.burst > 0));
                 if !hold && diff(a.goal, a.pos).length() > 0.21 {
                     a.route -= dt;
                     if a.route <= 0. || diff(a.waypoint, a.pos).length() < 0.08 {
@@ -653,6 +749,11 @@ impl Squad {
                         } else {
                             0.72 + a.dice() * 0.52
                         };
+                        if hard && self.active > 4 && a.burst == 0 && a.lean.abs() > 0.15 {
+                            // Retract behind the corner between bursts.
+                            a.duck = 0.35 + a.dice() * 0.22;
+                            a.think = 0.;
+                        }
                         if a.mag == 0 {
                             a.reload = if hard {
                                 ARMS[role].1.reload_seconds
@@ -667,6 +768,10 @@ impl Squad {
                     a.track = 0.;
                     a.burst = 0;
                 }
+            }
+            // Reserve decisions immediately. Perception still uses start-of-tick poses.
+            if hard {
+                snapshot[i].goal = a.goal;
             }
         }
         self.cleared = standing == 0 && self.patient.vitality() > 0;
@@ -743,5 +848,39 @@ mod tests {
         assert!(drill.plate_hit(FIRST, 25, false, 1.09) > protected);
         assert_eq!(drill.team[0].plates[0], 19.);
         assert_eq!(drill.team[1].plates[1], 36.);
+    }
+
+    #[test]
+    fn corner_gaps_and_station_cover() {
+        let mut solid = [false; 64];
+        solid[3 * 8 + 3] = true;
+        solid[4 * 8 + 4] = true;
+        let g = GridCollision::new(8, 8, &solid).unwrap();
+        assert!(!g.clear(Vec2::new(3.5, 4.5), Vec2::new(4.5, 3.5)));
+        let p = Vec2::new(1.5, 3.5);
+        let t = Vec2::new(6.5, 3.5);
+        assert!(shoulders(g, p).any(|q| g.can_occupy(q, 0.23) && !g.clear(q, t)));
+        let mut a = Agent::new(0);
+        a.pos = Vec2::new(1.5, 2.5);
+        a.memory = Some(t);
+        a.reload = 1.;
+        a.choose(0, g, &[], true, true);
+        assert!(!g.clear(a.goal, t));
+    }
+    #[test]
+    fn continuous_bore_only_updates_a_tile_and_does_not_force_a_new_route_each_tick() {
+        let mut s = Squad::default();
+        s.configure_station(Site::Mine);
+        let noise = NoiseStimulus {
+            position: Vec2::new(13.12, 2.71),
+            intensity: 1.25,
+        };
+        s.team[0].pos = Vec2::new(9.5, 3.5);
+        s.team[0].goal = s.team[0].pos;
+        s.tick(1. / 120., noise.position, 0., false, Some(noise));
+        assert_eq!(s.team[0].memory, Some(Vec2::new(13.5, 2.5)));
+        let think = s.team[0].think;
+        s.tick(1. / 120., noise.position, 0., false, Some(noise));
+        assert!(s.team[0].think < think && s.team[0].track == 0.);
     }
 }

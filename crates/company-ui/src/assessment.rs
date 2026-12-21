@@ -50,6 +50,8 @@ impl Terminal {
         };
         let line = if r.lost && self.payroll.armory().licensed() {
             "НОВОЕ ТЕЛО. ДОПУСК ТОТ ЖЕ"
+        } else if r.ore {
+            "ДЖЕК, КЕРН СТУЧИТ."
         } else if r.live_seal {
             "ДЖЕК, ДАТА ЗАВТРАШНЯЯ."
         } else if r.lost {
@@ -144,7 +146,14 @@ impl Terminal {
         };
         if let Some(r) = self.payroll.last {
             for i in r.items() {
-                row(NAMES[i], ITEMS[i].price);
+                row(
+                    if i == 4 && r.ore {
+                        "РУДНЫЙ КЕРН"
+                    } else {
+                        NAMES[i]
+                    },
+                    ITEMS[i].price,
+                );
             }
             if r.trophies > 0 {
                 row(
