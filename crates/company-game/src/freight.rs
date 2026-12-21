@@ -126,14 +126,21 @@ impl Freight {
         for q in &mut c.intake {
             *q = f.next()?.parse().ok()?;
         }
+        // A belt shipment can contain up to 13 loose units. Deck loot
+        // travels with at most one material rack and one ice canister.
+        let valid_load = if c.intake[..6].iter().any(|&n| n != 0) {
+            let [iron, ice, cobalt, scrap] = [c.intake[6], c.intake[7], c.intake[8], c.intake[9]];
+            ice <= 1
+                && matches!(
+                    (iron, cobalt, scrap),
+                    (0..=3, 0, 0) | (0, 1..=2, 0) | (0, 0, 1..=2)
+                )
+        } else {
+            c.incoming() <= 13
+        };
         (c.cylinders <= MAX_RESERVES
             && c.orders <= c.batches
-            && c.incoming()
-                <= if c.intake[..6].iter().any(|n| *n > 0) {
-                    17
-                } else {
-                    13
-                }
+            && valid_load
             && c.intake[..5].iter().all(|&v| v <= 1)
             && c.intake[5] <= 8
             && c.demand.is_none_or(|i| c.count(i) > 0)
@@ -271,6 +278,24 @@ mod tests {
         assert_eq!(p.cash, 240);
         assert!(p.waybill(Order::Recycle(usize::MAX)).is_none());
         assert_eq!(Payroll::decode(&p.encode()), Some(p));
+    }
+    #[test]
+    fn mixed_shipments_respect_rack_capacity_without_limiting_belt_ice() {
+        let mut p = Payroll::default();
+        for load in [
+            [1, 1, 1, 1, 1, 8, 3, 1, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 13, 0, 0],
+        ] {
+            p.freight.receive(load);
+            assert_eq!(Payroll::decode(&p.encode()).as_ref(), Some(&p));
+        }
+        for load in [
+            [0, 0, 1, 0, 0, 0, 0, 2, 0, 0],
+            [0, 0, 0, 0, 0, 1, 1, 1, 1, 0],
+        ] {
+            p.freight.receive(load);
+            assert!(Payroll::decode(&p.encode()).is_none());
+        }
     }
     #[test]
     fn old_paid_shipments_do_not_reappear_and_new_reserves_persist() {

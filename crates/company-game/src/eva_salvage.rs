@@ -158,9 +158,12 @@ mod tests {
     };
 
     fn approach(e: &mut Eva) {
+        approach_at(e, 120);
+    }
+    fn approach_at(e: &mut Eva, hz: u32) {
         e.command(Command::Approach);
-        for _ in 0..1800 {
-            e.step(Input::default(), 1. / 120.);
+        for _ in 0..15 * hz {
+            e.step(Input::default(), 1. / hz as f32);
             if !e.assist {
                 break;
             }
@@ -201,6 +204,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn adjacent_rack_corners_clear_both_ways_at_mobile_frame_rates() {
+        for hz in [20, 25, 30, 60, 90, 120] {
+            for site in Site::ALL {
+                for (door, rack) in [(0, RACK_A), (2, RACK_B)] {
+                    // Leave the far rack first. Even a small residual offset at
+                    // the near rack can change which corner the suit grazes.
+                    let mut e = Eva::launch(site, 0);
+                    e.selected = if rack == RACK_A { RACK_B } else { RACK_A };
+                    approach_at(&mut e, hz);
+                    e.command(Command::Next);
+                    approach_at(&mut e, hz);
+                    assert!(e.can_cut());
+                    e.selected = door;
+                    approach_at(&mut e, hz);
+                    let mut back = Eva::outbound_from(site, door);
+                    back.selected = rack;
+                    approach_at(&mut back, hz);
+                    assert!(back.can_cut());
+                }
+            }
+        }
+    }
+
     fn tick(d: &mut Drill, n: usize, cut: bool) {
         for _ in 0..n {
             d.eva_step(

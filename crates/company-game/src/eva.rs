@@ -489,7 +489,10 @@ impl Eva {
                     let a = self.position;
                     let b = self.standoff(self.selected);
                     let hull = plan(self.site);
-                    if !hull.clear(a, b) || (a[1] > 11. && (b[0] - a[0]).abs() > 4.) {
+                    // A rack and the adjacent collar are only 3.95 m apart.
+                    // A diagonal can graze a rack corner between clearance
+                    // samples, especially with per-axis collision resolution.
+                    if !hull.clear(a, b) || (a[1] > 11. && (b[0] - a[0]).abs() > 3.) {
                         let first = [a[0], 9., a[2]];
                         let second = [b[0], 9., b[2]];
                         if hull.clear(a, first)
